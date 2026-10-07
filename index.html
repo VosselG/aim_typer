@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>aim_typer</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main id="scene" class="scene" aria-label="aim_typer 3D aimer">
+    <div id="world" class="world">
+      <div class="typer-container">
+        <div id="word" class="word" aria-live="polite"></div>
+
+        <div id="keyboard" class="keyboard" aria-label="On-screen keyboard">
+          <div class="row">
+            <button class="key" data-key="q" tabindex="-1">q</button>
+            <button class="key" data-key="w" tabindex="-1">w</button>
+            <button class="key" data-key="e" tabindex="-1">e</button>
+            <button class="key" data-key="r" tabindex="-1">r</button>
+            <button class="key" data-key="t" tabindex="-1">t</button>
+            <button class="key" data-key="y" tabindex="-1">y</button>
+            <button class="key" data-key="u" tabindex="-1">u</button>
+            <button class="key" data-key="i" tabindex="-1">i</button>
+            <button class="key" data-key="o" tabindex="-1">o</button>
+            <button class="key" data-key="p" tabindex="-1">p</button>
+          </div>
+
+          <div class="row row-middle">
+            <button class="key" data-key="a" tabindex="-1">a</button>
+            <button class="key" data-key="s" tabindex="-1">s</button>
+            <button class="key" data-key="d" tabindex="-1">d</button>
+            <button class="key" data-key="f" tabindex="-1">f</button>
+            <button class="key" data-key="g" tabindex="-1">g</button>
+            <button class="key" data-key="h" tabindex="-1">h</button>
+            <button class="key" data-key="j" tabindex="-1">j</button>
+            <button class="key" data-key="k" tabindex="-1">k</button>
+            <button class="key" data-key="l" tabindex="-1">l</button>
+          </div>
+
+          <div class="row row-bottom">
+            <button class="key" data-key="z" tabindex="-1">z</button>
+            <button class="key" data-key="x" tabindex="-1">x</button>
+            <button class="key" data-key="c" tabindex="-1">c</button>
+            <button class="key" data-key="v" tabindex="-1">v</button>
+            <button class="key" data-key="b" tabindex="-1">b</button>
+            <button class="key" data-key="n" tabindex="-1">n</button>
+            <button class="key" data-key="m" tabindex="-1">m</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="crosshair" aria-hidden="true"></div>
+
+  <script src="script.js"></script>
+</body>
+</html>

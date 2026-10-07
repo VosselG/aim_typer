@@ -1,0 +1,173 @@
+:root {
+  color-scheme: dark;
+  font-family: Consolas, "Courier New", monospace;
+  --perspective: 900px;
+  --camera-z: 900px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  min-height: 100%;
+  background: #000;
+  color: #fff;
+  overflow: hidden;
+  cursor: none;
+}
+
+body {
+  min-height: 100vh;
+}
+
+button {
+  font: inherit;
+}
+
+.scene {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  perspective: var(--perspective);
+  perspective-origin: 50% 50%;
+  overflow: hidden;
+  cursor: none;
+}
+
+.world {
+  width: min(820px, 100%);
+  transform-style: preserve-3d;
+  transform-origin: 50% 50% var(--camera-z);
+  will-change: transform;
+}
+
+.typer-container {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 48px;
+  transform-style: preserve-3d;
+}
+
+.word {
+  font-size: clamp(28px, 4vw, 54px);
+  line-height: 1;
+  letter-spacing: 0.08em;
+  user-select: none;
+  min-height: 1em;
+  transform: translateZ(0);
+}
+
+.word .typed {
+  color: #707070;
+}
+
+.word .remaining {
+  color: #fff;
+}
+
+.keyboard {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transform-style: preserve-3d;
+}
+
+.row {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  transform-style: preserve-3d;
+}
+
+.row-middle {
+  padding-inline: 4.75%;
+}
+
+.row-bottom {
+  padding-inline: 14.25%;
+}
+
+.key {
+  flex: 1 1 0;
+  height: 60px;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  box-shadow: none;
+  background: #2a2a2a;
+  color: #fff;
+  cursor: none;
+  font-size: 18px;
+  appearance: none;
+  transform-style: preserve-3d;
+  transform-origin: 50% 50%;
+  backface-visibility: hidden;
+  will-change: transform;
+}
+
+.key:focus,
+.key:focus-visible,
+.key:hover {
+  outline: 0;
+  box-shadow: none;
+  background: #2a2a2a;
+}
+
+.key.dimmed,
+.key.dimmed:hover,
+.key.dimmed:focus,
+.key.dimmed:focus-visible {
+  background: #0d0d0d;
+  color: #555;
+}
+
+.key.active,
+.key.dimmed.active {
+  background: #ff0000;
+  color: #fff;
+}
+
+.crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-left: -2.5px;
+  margin-top: -2.5px;
+  background: #fff;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+@media (max-width: 720px) {
+  .scene {
+    padding: 8px;
+  }
+
+  .typer-container {
+    gap: 32px;
+  }
+
+  .keyboard,
+  .row {
+    gap: 4px;
+  }
+
+  .key {
+    height: 50px;
+    font-size: 14px;
+  }
+}
