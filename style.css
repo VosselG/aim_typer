@@ -1,12 +1,20 @@
 :root {
   color-scheme: dark;
   font-family: Consolas, "Courier New", monospace;
-  --perspective: 900px;
-  --camera-z: 900px;
+  --perspective: 600px;
+  --camera-z: 600px;
   --following-letter-opacity: 0.45;
   --key-pop-depth: 28px;
   --following-pop-depth: 14px;
   --key-pop-duration: 0.25s;
+
+  --debug-grid-size: 1600px;
+  --debug-grid-spacing: 64px;
+  --debug-grid-back-z: -220px;
+  --debug-grid-floor-y: 300px;
+  --debug-grid-floor-z: 140px;
+  --debug-grid-opacity: 0.16;
+  --debug-grid-major-opacity: 0.32;
 }
 
 * {
@@ -45,7 +53,13 @@ button {
   cursor: none;
 }
 
+/*
+  One authoritative 3D world.
+  Camera rotation is applied here once so every visual element shares exactly
+  the same perspective/origin. Do not duplicate this transform across layers.
+*/
 .world {
+  position: relative;
   width: min(820px, 100%);
   transform-style: preserve-3d;
   transform-origin: 50% 50% var(--camera-z);
@@ -53,6 +67,8 @@ button {
 }
 
 .typer-container {
+  position: relative;
+  z-index: 2;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -78,12 +94,47 @@ button {
   color: #fff;
 }
 
+/*
+  Three visual keyboard layers live inside the SAME world/camera transform.
+  They are flattened individually so their z-index order is deterministic:
+    base keyboard < confetti < white active target.
+*/
+.keyboard-stack {
+  position: relative;
+  width: 100%;
+  transform-style: preserve-3d;
+}
+
 .keyboard {
   width: 100%;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  transform-style: preserve-3d;
+}
+
+.keyboard-layer {
+  isolation: isolate;
+  transform-style: flat;
+}
+
+.keyboard-base {
+  position: relative;
+  z-index: 1;
+}
+
+.keyboard-confetti,
+.keyboard-active {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.keyboard-confetti {
+  z-index: 2;
+}
+
+.keyboard-active {
+  z-index: 3;
 }
 
 .row {
@@ -109,12 +160,11 @@ button {
   border-radius: 0;
   outline: 0;
   box-shadow: none;
-  background: #2a2a2a;
-  color: #fff;
+  background: transparent;
+  color: transparent;
   cursor: none;
   font-size: 18px;
   appearance: none;
-  transform-style: preserve-3d;
   transform-origin: 50% 50%;
   backface-visibility: hidden;
   --warp-z: 0px;
@@ -124,6 +174,28 @@ button {
   transform: translateZ(calc(var(--warp-z) + var(--pop-z))) rotateX(var(--warp-pitch)) rotateY(var(--warp-yaw));
   transition: transform var(--key-pop-duration) ease-out;
   will-change: transform;
+  position: relative;
+  overflow: visible;
+}
+
+.key::before,
+.key::after {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.key::before {
+  content: "";
+  background: #2a2a2a;
+}
+
+.key::after {
+  content: attr(data-key);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 18px;
 }
 
 .key:focus,
@@ -131,41 +203,157 @@ button {
 .key:hover {
   outline: 0;
   box-shadow: none;
-  background: #2a2a2a;
 }
 
-.key.dimmed,
-.key.dimmed:hover,
-.key.dimmed:focus,
-.key.dimmed:focus-visible {
+.key.dimmed::before {
   background: #0d0d0d;
+}
+
+.key.dimmed::after {
   color: #555;
 }
 
-.key.following-letter,
-.key.following-letter:hover,
-.key.following-letter:focus,
-.key.following-letter:focus-visible {
+.key.following-letter {
   --pop-z: var(--following-pop-depth);
+}
+
+.key.following-letter::before {
   background: rgba(255, 255, 255, var(--following-letter-opacity));
+}
+
+.key.following-letter::after {
   color: #000;
 }
 
-.key.next-letter,
-.key.next-letter:hover,
-.key.next-letter:focus,
-.key.next-letter:focus-visible {
+.key.next-letter {
   --pop-z: var(--key-pop-depth);
+}
+
+.key.next-letter::before {
   background: #fff;
+}
+
+.key.next-letter::after {
   color: #000;
 }
 
-.key.active,
-.key.dimmed.active,
-.key.following-letter.active,
-.key.next-letter.active {
+.key.active::before {
   background: #ff0000;
+}
+
+.key.active::after {
   color: #fff;
+}
+
+/* Base keeps gameplay visuals. Top active layer draws only the white key. */
+.keyboard-active .key::before,
+.keyboard-active .key::after,
+.keyboard-confetti .key::before,
+.keyboard-confetti .key::after {
+  display: none;
+}
+
+.keyboard-active .key.next-letter::before,
+.keyboard-active .key.next-letter::after {
+  display: grid;
+}
+
+.keyboard-active .key.next-letter::before {
+  display: block;
+  background: #fff;
+}
+
+.keyboard-active .key.next-letter::after {
+  color: #000;
+}
+
+.keyboard-confetti .key,
+.keyboard-active .key {
+  pointer-events: none;
+}
+
+.confetti-particle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  pointer-events: none;
+  user-select: none;
+  font-family: Consolas, "Courier New", monospace;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  will-change: transform, opacity;
+}
+
+/* -------------------------
+   3D diagnostic grid
+   ------------------------- */
+.debug-grid-stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  z-index: 0;
+  pointer-events: none;
+  transform-style: preserve-3d;
+}
+
+.debug-grid-plane {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--debug-grid-size);
+  height: var(--debug-grid-size);
+  opacity: var(--debug-grid-opacity);
+  transform-origin: 50% 50%;
+  backface-visibility: visible;
+  background-image:
+    repeating-linear-gradient(
+      to right,
+      rgba(255,255,255,0.42) 0,
+      rgba(255,255,255,0.42) 1px,
+      transparent 1px,
+      transparent var(--debug-grid-spacing)
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      rgba(255,255,255,0.42) 0,
+      rgba(255,255,255,0.42) 1px,
+      transparent 1px,
+      transparent var(--debug-grid-spacing)
+    );
+}
+
+.debug-grid-back {
+  transform: translate3d(-50%, -50%, var(--debug-grid-back-z));
+}
+
+.debug-grid-floor {
+  transform-origin: 50% 0%;
+  transform: translate3d(-50%, var(--debug-grid-floor-y), var(--debug-grid-floor-z)) rotateX(90deg);
+}
+
+.debug-grid-axis {
+  position: absolute;
+  background: rgba(255,255,255,var(--debug-grid-major-opacity));
+  pointer-events: none;
+}
+
+.debug-grid-axis-x {
+  width: var(--debug-grid-size);
+  height: 1px;
+  transform: translate3d(-50%, 0, var(--debug-grid-back-z));
+}
+
+.debug-grid-axis-y {
+  width: 1px;
+  height: var(--debug-grid-size);
+  transform: translate3d(0, -50%, var(--debug-grid-back-z));
+}
+
+.debug-grid-stage.is-hidden {
+  display: none;
 }
 
 .crosshair {
@@ -199,6 +387,10 @@ button {
 
   .key {
     height: 50px;
+    font-size: 14px;
+  }
+
+  .key::after {
     font-size: 14px;
   }
 }

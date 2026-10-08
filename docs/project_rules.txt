@@ -1,0 +1,135 @@
+aim_typer project rules
+=======================
+
+Project identity
+----------------
+- Name: aim_typer
+- Current version: 0.0.2
+- Tech: pure HTML, CSS, and JavaScript only.
+- Keep the project simple and easy to run locally by opening index.html.
+- Do not add frameworks, build tools, external libraries, or unnecessary dependencies unless explicitly requested.
+
+Development approach
+--------------------
+- Work one requested change at a time.
+- Do not plan ahead or add unrequested systems.
+- Suggestions are for ideation only; never implement an idea unless it is explicitly requested.
+- Preserve existing behavior unless the requested change requires altering it.
+- Expose feel/animation tuning values in CONFIG whenever practical so they can be adjusted manually.
+- Keep current version number unless a version bump is explicitly requested.
+
+Visual direction
+----------------
+- Black background.
+- Programmer/code-like text and visuals only.
+- Minimalist and plain: no decorative UI styling, gradients, shadows, outlines, rounded styling, or ornamental effects unless explicitly requested.
+- Keyboard base keys are grey/dark grey.
+- Active target key is white with black lettering.
+- Following target key is visually between the active white key and inactive keys.
+- Cursor is hidden during play.
+- A small dot crosshair stays centered on screen and inverts against whatever is behind it.
+
+Core interaction
+----------------
+- The game is viewed from a first-person perspective in front of the keyboard.
+- Mouse movement controls 3D aim/look.
+- Clicking while pointer lock is active fires at the key under the center crosshair.
+- Physical keyboard typing must not control the game.
+- The keyboard is curved toward the player, not away from the player.
+- Keys should visually face toward the player.
+- Only letters A-Z appear as keyboard buttons. No spacebar, enter, shift, backspace, or other keyboard buttons.
+
+Words and typing logic
+----------------------
+- Keep a bank of 100 words unless explicitly changed.
+- One word is displayed at the top.
+- Letters must be clicked in the exact word order.
+- Duplicate letters require duplicate clicks in sequence. Example: "apple" requires a, p, p, l, e.
+- Only the exact next letter is fully active.
+- The letter immediately after it is partially active.
+- All other letters are inactive/dim.
+- Correctly clicked letters return to their base position/state as the sequence advances.
+- Do not add accuracy ratings, aim percentages, timers, rankings, grades, challenge scoring, or benchmarking unless explicitly requested.
+- If numbers are added in the future, prefer simple upward accumulation rather than performance judgment.
+
+3D key motion
+-------------
+- The active target key pops smoothly toward the player.
+- The following target sits between the active target depth and the base keyboard depth.
+- When the active key is clicked correctly, it eases back into the keyboard.
+- Pop-out and return use ease-out motion.
+- keyPopDuration is configurable and currently defaults to 0.25 seconds.
+
+Confetti / symbol burst
+-----------------------
+- A correct click on the active white key creates a small symbol burst from behind that key.
+- Confetti must render in front of grey and dark-grey inactive keys. It must never disappear behind them.
+- Confetti exists in the keyboard/world coordinate space and must move with the 3D keyboard/camera view; it must never track or stay attached to the screen-space cursor/crosshair.
+- Confetti may be occluded by the white active target so it appears to emerge from behind the active button.
+- Symbols shoot outward to the sides with an ease-out burst, then drift downward slowly while fading away.
+- Current symbols: ["*"] only.
+- Current colors only:
+  - pale green: #c9f7c5
+  - pale yellow: #fff3b0
+  - pale blue: #bfe8ff
+- Current confetti parameters:
+  confettiCount: 3
+  confettiShootDistance: 128
+  confettiShootDuration: 0.18
+  confettiFloatDistance: 34
+  confettiFloatDuration: 0.85
+  confettiFontSize: 64
+  confettiSymbols: ["*"]
+  confettiColors: ["#c9f7c5", "#fff3b0", "#bfe8ff"]
+
+Current 3D parameters
+---------------------
+- perspective: 600
+- mouseSensitivity: 0.10
+- maxYaw: 64
+- maxPitch: 32
+- horizontalWarp: 35
+- verticalWarp: 5
+- horizontalDepth: 42
+- verticalDepth: 10
+- curvePower: 1.7
+- followingLetterOpacity: 0.45
+- keyPopDepth: 28
+- followingPopRatio: 0.5
+- keyPopDuration: 0.25
+- keyFlashMs: 90
+- nextWordDelayMs: 180
+
+Design intent
+-------------
+- The primary goal is for the act of aiming and clicking letters to feel intrinsically fun.
+- Avoid turning the experience into an aim benchmark, test, challenge, or performance evaluation by default.
+- Favor sensation, rhythm, feedback, and playful interaction over external rewards or pressure.
+
+3D world and visual layer architecture
+--------------------------------------
+- There is ONE authoritative 3D world/camera transform. Apply mouse-look rotation to that world once.
+- Never duplicate the full world/camera transform across separate sibling worlds; doing so changed the perceived perspective and is considered a regression.
+- The base keyboard, confetti layer, active-key layer, and diagnostic grid all live inside the same 3D world and inherit the same camera transform.
+- The keyboard itself uses three visual layers with forced order:
+  1. normal grey/dark-grey keyboard
+  2. confetti
+  3. active white target key
+- Grey/dark-grey keys must never occlude confetti, regardless of keyboard curvature/depth.
+- The active white target must always render above confetti.
+- Confetti must remain locked to the keyboard/world and must never become screen-space/cursor-space.
+
+3D diagnostic grid
+------------------
+- Keep a plain 3D diagnostic grid available in the scene so perspective/orientation regressions are immediately visible.
+- The grid shares the exact same single world/camera transform as the keyboard.
+- Grid visibility and geometry are controlled from CONFIG.
+- Current grid parameters:
+  debugGridEnabled: true
+  debugGridSize: 1600
+  debugGridSpacing: 64
+  debugGridBackDepth: -220
+  debugGridFloorY: 300
+  debugGridFloorZ: 140
+  debugGridOpacity: 0.16
+  debugGridAxisOpacity: 0.32

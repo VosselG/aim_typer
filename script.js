@@ -18,6 +18,25 @@ const CONFIG = {
   keyPopDepth: 28,           // px. How far the current target pops toward the viewer.
   followingPopRatio: 0.5,    // 0-1. How far the following letter sits between base and current target.
   keyPopDuration: 0.25,      // seconds. Ease-out duration for popping out and returning.
+
+  confettiCount: 3,          // symbols released per click.
+  confettiShootDistance: 128, // px. Initial sideways burst distance.
+  confettiShootDuration: 0.18, // seconds. Ease-out burst duration.
+  confettiFloatDistance: 34, // px. How far symbols drift downward afterward.
+  confettiFloatDuration: 0.85, // seconds. Slow fall + fade duration.
+  confettiFontSize: 64,      // px. Symbol size.
+  confettiSymbols: ["*"],
+  confettiColors: ["#c9f7c5", "#fff3b0", "#bfe8ff"], // pale green, yellow, blue only.
+
+  debugGridEnabled: true,    // true/false. Diagnostic 3D grid.
+  debugGridSize: 1600,       // px. Width/height of each grid plane.
+  debugGridSpacing: 64,      // px. Distance between grid lines.
+  debugGridBackDepth: -220,  // px. Back wall depth. Negative = behind keyboard.
+  debugGridFloorY: 300,      // px. Floor plane vertical position.
+  debugGridFloorZ: 140,      // px. Floor plane front/back starting position.
+  debugGridOpacity: 0.16,    // 0-1. Regular grid line opacity.
+  debugGridAxisOpacity: 0.32,// 0-1. Center axis opacity.
+
   keyFlashMs: 90,            // red flash duration.
   nextWordDelayMs: 180       // delay before the next word.
 };
@@ -44,7 +63,26 @@ const scene = document.getElementById("scene");
 const world = document.getElementById("world");
 const wordEl = document.getElementById("word");
 const keyboard = document.getElementById("keyboard");
-const letterKeys = [...document.querySelectorAll("[data-key]")];
+const confettiKeyboard = document.getElementById("confettiKeyboard");
+const activeKeyboard = document.getElementById("activeKeyboard");
+const debugGrid = document.getElementById("debugGrid");
+
+const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
+
+// Duplicate only the keyboard geometry. All three layers sit inside ONE world,
+// so camera perspective is calculated once and remains identical for all of them.
+confettiKeyboard.innerHTML = keyboard.innerHTML;
+activeKeyboard.innerHTML = keyboard.innerHTML;
+
+const confettiKeys = [...confettiKeyboard.querySelectorAll("[data-key]")];
+const activeKeys = [...activeKeyboard.querySelectorAll("[data-key]")];
+const confettiKeyByLetter = new Map(confettiKeys.map((key) => [key.dataset.key, key]));
+const activeKeyByLetter = new Map(activeKeys.map((key) => [key.dataset.key, key]));
+
+[...confettiKeys, ...activeKeys].forEach((key) => {
+  key.tabIndex = -1;
+  key.removeAttribute("aria-label");
+});
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -67,6 +105,11 @@ function updateKeyDimming() {
     key.classList.toggle("next-letter", isNext);
     key.classList.toggle("following-letter", isFollowing);
     key.classList.toggle("dimmed", !isNext && !isFollowing);
+
+    const activeProxy = activeKeyByLetter.get(letter);
+    if (activeProxy) {
+      activeProxy.classList.toggle("next-letter", isNext);
+    }
   });
 }
 
@@ -113,14 +156,98 @@ function flashKey(key) {
   window.setTimeout(() => key.classList.remove("active"), CONFIG.keyFlashMs);
 }
 
-// Camera look:
-// The world rotates around the viewer position, not around the keyboard.
-// This makes the view behave like standing in front of the keyboard and looking around.
+function randomFrom(items) {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function burstConfetti(key) {
+  const count = Math.max(0, Math.floor(CONFIG.confettiCount));
+  if (count === 0) return;
+
+  const slot = confettiKeyByLetter.get(key.dataset.key);
+  if (!slot) return;
+
+  const shootDistance = Math.max(0, CONFIG.confettiShootDistance);
+  const floatDistance = Math.max(0, CONFIG.confettiFloatDistance);
+  const shootDurationMs = Math.max(0, CONFIG.confettiShootDuration) * 1000;
+  const floatDurationMs = Math.max(0, CONFIG.confettiFloatDuration) * 1000;
+  const totalDurationMs = Math.max(1, shootDurationMs + floatDurationMs);
+  const shootOffset = clamp(shootDurationMs / totalDurationMs, 0, 1);
+  const sourceDepth = Math.max(0, CONFIG.keyPopDepth);
+
+  for (let i = 0; i < count; i += 1) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const sideVariation = 0.72 + Math.random() * 0.42;
+    const burstX = side * shootDistance * sideVariation;
+    const burstY = (Math.random() - 0.5) * shootDistance * 0.46;
+    const floatX = (Math.random() - 0.5) * 24;
+    const floatY = floatDistance * (0.8 + Math.random() * 0.45);
+    const rotation = (Math.random() - 0.5) * 120;
+    const floatRotation = side * (20 + Math.random() * 35);
+
+    const particle = document.createElement("span");
+    particle.className = "confetti-particle";
+    particle.textContent = randomFrom(CONFIG.confettiSymbols);
+    particle.style.color = randomFrom(CONFIG.confettiColors);
+    particle.style.fontSize = `${Math.max(1, CONFIG.confettiFontSize)}px`;
+    slot.appendChild(particle);
+
+    const animation = particle.animate(
+      [
+        {
+          transform: `translate3d(-50%, -50%, ${sourceDepth}px) rotate(0deg)`,
+          opacity: 1,
+          offset: 0,
+          easing: "cubic-bezier(0.16, 1, 0.3, 1)"
+        },
+        {
+          transform: `translate3d(calc(-50% + ${burstX}px), calc(-50% + ${burstY}px), ${sourceDepth}px) rotate(${rotation}deg)`,
+          opacity: 1,
+          offset: shootOffset,
+          easing: "ease-out"
+        },
+        {
+          transform: `translate3d(calc(-50% + ${burstX + floatX}px), calc(-50% + ${burstY + floatY}px), ${sourceDepth}px) rotate(${rotation + floatRotation}deg)`,
+          opacity: 0,
+          offset: 1
+        }
+      ],
+      {
+        duration: totalDurationMs,
+        fill: "forwards"
+      }
+    );
+
+    const cleanup = () => particle.remove();
+    animation.addEventListener("finish", cleanup, { once: true });
+    animation.addEventListener("cancel", cleanup, { once: true });
+  }
+}
+
+// Camera look: rotate ONE world around the viewer position.
+// The keyboard, active-key overlay, confetti overlay, and debug grid all inherit
+// this exact transform instead of each calculating their own camera perspective.
 function applyView() {
   world.style.transform = `rotateX(${-cameraPitch}deg) rotateY(${cameraYaw}deg)`;
 }
 
+function copyWarpToOverlays(letter, z, pitch, yaw) {
+  const overlayKeys = [confettiKeyByLetter.get(letter), activeKeyByLetter.get(letter)];
+
+  overlayKeys.forEach((overlayKey) => {
+    if (!overlayKey) return;
+    overlayKey.style.setProperty("--warp-z", `${z}px`);
+    overlayKey.style.setProperty("--warp-pitch", `${pitch}deg`);
+    overlayKey.style.setProperty("--warp-yaw", `${yaw}deg`);
+  });
+}
+
 function warpKeys() {
+  // Temporarily measure with the world unrotated so the keyboard curve never
+  // changes merely because the player is looking around.
+  const previousTransform = world.style.transform;
+  world.style.transform = "none";
+
   const keyboardRect = keyboard.getBoundingClientRect();
   const centerX = keyboardRect.left + keyboardRect.width / 2;
   const centerY = keyboardRect.top + keyboardRect.height / 2;
@@ -135,13 +262,9 @@ function warpKeys() {
     const nx = clamp((keyCenterX - centerX) / halfWidth, -1, 1);
     const ny = clamp((keyCenterY - centerY) / halfHeight, -1, 1);
 
-    // Right-side keys rotate left; left-side keys rotate right.
-    // Top keys tilt down; bottom keys tilt up.
-    // Together, every key face points toward the viewer in front of the keyboard.
     const keyYaw = -nx * CONFIG.horizontalWarp;
     const keyPitch = ny * CONFIG.verticalWarp;
 
-    // Concave toward the viewer: edges come forward instead of receding backward.
     const xDepth = Math.pow(Math.abs(nx), CONFIG.curvePower) * CONFIG.horizontalDepth;
     const yDepth = Math.pow(Math.abs(ny), CONFIG.curvePower) * CONFIG.verticalDepth;
     const z = xDepth + yDepth;
@@ -149,7 +272,11 @@ function warpKeys() {
     key.style.setProperty("--warp-z", `${z}px`);
     key.style.setProperty("--warp-pitch", `${keyPitch}deg`);
     key.style.setProperty("--warp-yaw", `${keyYaw}deg`);
+
+    copyWarpToOverlays(key.dataset.key, z, keyPitch, keyYaw);
   });
+
+  world.style.transform = previousTransform;
 }
 
 function applyConfig() {
@@ -171,6 +298,16 @@ function applyConfig() {
     "--key-pop-duration",
     `${Math.max(0, CONFIG.keyPopDuration)}s`
   );
+
+  document.documentElement.style.setProperty("--debug-grid-size", `${Math.max(1, CONFIG.debugGridSize)}px`);
+  document.documentElement.style.setProperty("--debug-grid-spacing", `${Math.max(4, CONFIG.debugGridSpacing)}px`);
+  document.documentElement.style.setProperty("--debug-grid-back-z", `${CONFIG.debugGridBackDepth}px`);
+  document.documentElement.style.setProperty("--debug-grid-floor-y", `${CONFIG.debugGridFloorY}px`);
+  document.documentElement.style.setProperty("--debug-grid-floor-z", `${CONFIG.debugGridFloorZ}px`);
+  document.documentElement.style.setProperty("--debug-grid-opacity", String(clamp(CONFIG.debugGridOpacity, 0, 1)));
+  document.documentElement.style.setProperty("--debug-grid-major-opacity", String(clamp(CONFIG.debugGridAxisOpacity, 0, 1)));
+  debugGrid.classList.toggle("is-hidden", !CONFIG.debugGridEnabled);
+
   warpKeys();
   applyView();
 }
@@ -179,12 +316,15 @@ function aimedKey() {
   const x = window.innerWidth / 2;
   const y = window.innerHeight / 2;
   const element = document.elementFromPoint(x, y);
-  return element ? element.closest(".key") : null;
+  return element ? element.closest("#keyboard .key") : null;
 }
 
 function fireAtCrosshair() {
   const key = aimedKey();
   if (!key) return;
+
+  const isWhiteTarget = key.classList.contains("next-letter");
+  if (isWhiteTarget) burstConfetti(key);
 
   flashKey(key);
   pressLetter(key.dataset.key);
@@ -221,7 +361,10 @@ document.addEventListener("mousedown", (event) => {
 });
 
 window.addEventListener("resize", () => {
-  window.requestAnimationFrame(warpKeys);
+  window.requestAnimationFrame(() => {
+    warpKeys();
+    applyView();
+  });
 });
 
 renderWord();
