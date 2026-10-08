@@ -28,14 +28,14 @@ const CONFIG = {
   confettiSymbols: ["*"],
   confettiColors: ["#c9f7c5", "#fff3b0", "#bfe8ff"], // pale green, yellow, blue only.
 
-  debugGridEnabled: true,    // true/false. Diagnostic 3D grid.
-  debugGridSize: 1600,       // px. Width/height of each grid plane.
-  debugGridSpacing: 64,      // px. Distance between grid lines.
-  debugGridBackDepth: -220,  // px. Back wall depth. Negative = behind keyboard.
-  debugGridFloorY: 300,      // px. Floor plane vertical position.
-  debugGridFloorZ: 140,      // px. Floor plane front/back starting position.
-  debugGridOpacity: 0.16,    // 0-1. Regular grid line opacity.
-  debugGridAxisOpacity: 0.32,// 0-1. Center axis opacity.
+  debugGridEnabled: true,     // true/false. True 3D lattice made from X/Y/Z lines.
+  debugGridWidth: 1152,       // px. Total X span.
+  debugGridHeight: 640,       // px. Total Y span.
+  debugGridDepth: 640,        // px. Total Z span.
+  debugGridSpacing: 80,       // px. Distance between lattice lines.
+  debugGridCenterZ: -120,     // px. Moves the entire lattice forward/back.
+  debugGridOpacity: 0.14,     // 0-1. Regular lattice line opacity.
+  debugGridAxisOpacity: 0.42, // 0-1. X/Y/Z center-axis opacity.
 
   keyFlashMs: 90,            // red flash duration.
   nextWordDelayMs: 180       // delay before the next word.
@@ -86,6 +86,80 @@ const activeKeyByLetter = new Map(activeKeys.map((key) => [key.dataset.key, key]
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+
+function centeredPositions(span, spacing) {
+  const safeSpan = Math.max(0, Number(span) || 0);
+  const safeSpacing = Math.max(4, Number(spacing) || 4);
+  const half = safeSpan / 2;
+  const values = [0];
+
+  for (let distance = safeSpacing; distance <= half + 0.001; distance += safeSpacing) {
+    values.push(distance, -distance);
+  }
+
+  values.sort((a, b) => a - b);
+  return values;
+}
+
+function addGridLine(axis, a, b, start, length, isAxis = false) {
+  const line = document.createElement("span");
+  line.className = `debug-grid-line${isAxis ? " axis" : ""}`;
+  line.style.width = `${Math.max(1, length)}px`;
+
+  if (axis === "x") {
+    // X line: starts at x=start, positioned at y=a, z=b.
+    line.style.transform = `translate3d(${start}px, ${a}px, ${b}px)`;
+  } else if (axis === "y") {
+    // Y line: local X axis is rotated so it extends downward through Y.
+    line.style.transform = `translate3d(${a}px, ${start}px, ${b}px) rotateZ(90deg)`;
+  } else {
+    // Z line: local X axis is rotated so it extends forward through Z.
+    line.style.transform = `translate3d(${a}px, ${b}px, ${start}px) rotateY(-90deg)`;
+  }
+
+  debugGrid.appendChild(line);
+}
+
+function buildDebugGrid() {
+  debugGrid.replaceChildren();
+
+  const width = Math.max(0, Number(CONFIG.debugGridWidth) || 0);
+  const height = Math.max(0, Number(CONFIG.debugGridHeight) || 0);
+  const depth = Math.max(0, Number(CONFIG.debugGridDepth) || 0);
+  const spacing = Math.max(4, Number(CONFIG.debugGridSpacing) || 4);
+  const centerZ = Number(CONFIG.debugGridCenterZ) || 0;
+
+  const xs = centeredPositions(width, spacing);
+  const ys = centeredPositions(height, spacing);
+  const zsLocal = centeredPositions(depth, spacing);
+  const zs = zsLocal.map((z) => z + centerZ);
+
+  const xStart = -width / 2;
+  const yStart = -height / 2;
+  const zStart = centerZ - depth / 2;
+
+  // Actual 3D lattice: lines run along all three axes throughout the volume.
+  // This is not a textured 2D plane tilted in 3D.
+  for (const y of ys) {
+    for (let zi = 0; zi < zs.length; zi += 1) {
+      const z = zs[zi];
+      addGridLine("x", y, z, xStart, width, y === 0 && zsLocal[zi] === 0);
+    }
+  }
+
+  for (const x of xs) {
+    for (let zi = 0; zi < zs.length; zi += 1) {
+      const z = zs[zi];
+      addGridLine("y", x, z, yStart, height, x === 0 && zsLocal[zi] === 0);
+    }
+  }
+
+  for (const x of xs) {
+    for (const y of ys) {
+      addGridLine("z", x, y, zStart, depth, x === 0 && y === 0);
+    }
+  }
 }
 
 function currentWord() {
@@ -299,14 +373,10 @@ function applyConfig() {
     `${Math.max(0, CONFIG.keyPopDuration)}s`
   );
 
-  document.documentElement.style.setProperty("--debug-grid-size", `${Math.max(1, CONFIG.debugGridSize)}px`);
-  document.documentElement.style.setProperty("--debug-grid-spacing", `${Math.max(4, CONFIG.debugGridSpacing)}px`);
-  document.documentElement.style.setProperty("--debug-grid-back-z", `${CONFIG.debugGridBackDepth}px`);
-  document.documentElement.style.setProperty("--debug-grid-floor-y", `${CONFIG.debugGridFloorY}px`);
-  document.documentElement.style.setProperty("--debug-grid-floor-z", `${CONFIG.debugGridFloorZ}px`);
   document.documentElement.style.setProperty("--debug-grid-opacity", String(clamp(CONFIG.debugGridOpacity, 0, 1)));
-  document.documentElement.style.setProperty("--debug-grid-major-opacity", String(clamp(CONFIG.debugGridAxisOpacity, 0, 1)));
+  document.documentElement.style.setProperty("--debug-grid-axis-opacity", String(clamp(CONFIG.debugGridAxisOpacity, 0, 1)));
   debugGrid.classList.toggle("is-hidden", !CONFIG.debugGridEnabled);
+  buildDebugGrid();
 
   warpKeys();
   applyView();

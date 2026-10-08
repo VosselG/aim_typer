@@ -121,15 +121,23 @@ Design intent
 
 3D diagnostic grid
 ------------------
-- Keep a plain 3D diagnostic grid available in the scene so perspective/orientation regressions are immediately visible.
-- The grid shares the exact same single world/camera transform as the keyboard.
+- Keep a true 3D diagnostic lattice available in the scene so perspective/orientation regressions are immediately visible.
+- "3D grid" means line geometry distributed through X, Y, and Z. Do not substitute a 2D grid texture/plane that is merely transformed into 3D space.
+- The lattice shares the exact same single world/camera transform as the keyboard.
+- The lattice must make depth obvious when the player yaws/pitches the view.
 - Grid visibility and geometry are controlled from CONFIG.
 - Current grid parameters:
   debugGridEnabled: true
-  debugGridSize: 1600
-  debugGridSpacing: 64
-  debugGridBackDepth: -220
-  debugGridFloorY: 300
-  debugGridFloorZ: 140
-  debugGridOpacity: 0.16
-  debugGridAxisOpacity: 0.32
+  debugGridWidth: 1152
+  debugGridHeight: 640
+  debugGridDepth: 640
+  debugGridSpacing: 80
+  debugGridCenterZ: -120
+  debugGridOpacity: 0.14
+  debugGridAxisOpacity: 0.42
+
+3D curvature preservation
+-------------------------
+- Every keyboard layer and every warped key must use transform-style: preserve-3d.
+- Never flatten a keyboard layer to force visual stacking; flattening destroys the visible per-key Z-depth/rotation curvature. Avoid flattening/grouping properties such as isolation:isolate on these 3D layers.
+- The keyboard bend is a core visual/interaction behavior and must remain visibly 3D after any rendering-layer change.

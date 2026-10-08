@@ -8,13 +8,8 @@
   --following-pop-depth: 14px;
   --key-pop-duration: 0.25s;
 
-  --debug-grid-size: 1600px;
-  --debug-grid-spacing: 64px;
-  --debug-grid-back-z: -220px;
-  --debug-grid-floor-y: 300px;
-  --debug-grid-floor-z: 140px;
-  --debug-grid-opacity: 0.16;
-  --debug-grid-major-opacity: 0.32;
+  --debug-grid-opacity: 0.14;
+  --debug-grid-axis-opacity: 0.42;
 }
 
 * {
@@ -113,8 +108,7 @@ button {
 }
 
 .keyboard-layer {
-  isolation: isolate;
-  transform-style: flat;
+  transform-style: preserve-3d;
 }
 
 .keyboard-base {
@@ -165,6 +159,7 @@ button {
   cursor: none;
   font-size: 18px;
   appearance: none;
+  transform-style: preserve-3d;
   transform-origin: 50% 50%;
   backface-visibility: hidden;
   --warp-z: 0px;
@@ -286,7 +281,7 @@ button {
 }
 
 /* -------------------------
-   3D diagnostic grid
+   True 3D diagnostic lattice
    ------------------------- */
 .debug-grid-stage {
   position: absolute;
@@ -299,57 +294,22 @@ button {
   transform-style: preserve-3d;
 }
 
-.debug-grid-plane {
+.debug-grid-line {
   position: absolute;
   left: 0;
   top: 0;
-  width: var(--debug-grid-size);
-  height: var(--debug-grid-size);
-  opacity: var(--debug-grid-opacity);
-  transform-origin: 50% 50%;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: rgba(255, 255, 255, var(--debug-grid-opacity));
+  transform-origin: 0 0;
   backface-visibility: visible;
-  background-image:
-    repeating-linear-gradient(
-      to right,
-      rgba(255,255,255,0.42) 0,
-      rgba(255,255,255,0.42) 1px,
-      transparent 1px,
-      transparent var(--debug-grid-spacing)
-    ),
-    repeating-linear-gradient(
-      to bottom,
-      rgba(255,255,255,0.42) 0,
-      rgba(255,255,255,0.42) 1px,
-      transparent 1px,
-      transparent var(--debug-grid-spacing)
-    );
-}
-
-.debug-grid-back {
-  transform: translate3d(-50%, -50%, var(--debug-grid-back-z));
-}
-
-.debug-grid-floor {
-  transform-origin: 50% 0%;
-  transform: translate3d(-50%, var(--debug-grid-floor-y), var(--debug-grid-floor-z)) rotateX(90deg);
-}
-
-.debug-grid-axis {
-  position: absolute;
-  background: rgba(255,255,255,var(--debug-grid-major-opacity));
   pointer-events: none;
 }
 
-.debug-grid-axis-x {
-  width: var(--debug-grid-size);
-  height: 1px;
-  transform: translate3d(-50%, 0, var(--debug-grid-back-z));
-}
-
-.debug-grid-axis-y {
-  width: 1px;
-  height: var(--debug-grid-size);
-  transform: translate3d(0, -50%, var(--debug-grid-back-z));
+.debug-grid-line.axis {
+  background: rgba(255, 255, 255, var(--debug-grid-axis-opacity));
 }
 
 .debug-grid-stage.is-hidden {
