@@ -3,6 +3,10 @@
   font-family: Consolas, "Courier New", monospace;
   --perspective: 900px;
   --camera-z: 900px;
+  --following-letter-opacity: 0.45;
+  --key-pop-depth: 28px;
+  --following-pop-depth: 14px;
+  --key-pop-duration: 0.25s;
 }
 
 * {
@@ -113,6 +117,12 @@ button {
   transform-style: preserve-3d;
   transform-origin: 50% 50%;
   backface-visibility: hidden;
+  --warp-z: 0px;
+  --warp-pitch: 0deg;
+  --warp-yaw: 0deg;
+  --pop-z: 0px;
+  transform: translateZ(calc(var(--warp-z) + var(--pop-z))) rotateX(var(--warp-pitch)) rotateY(var(--warp-yaw));
+  transition: transform var(--key-pop-duration) ease-out;
   will-change: transform;
 }
 
@@ -132,8 +142,28 @@ button {
   color: #555;
 }
 
+.key.following-letter,
+.key.following-letter:hover,
+.key.following-letter:focus,
+.key.following-letter:focus-visible {
+  --pop-z: var(--following-pop-depth);
+  background: rgba(255, 255, 255, var(--following-letter-opacity));
+  color: #000;
+}
+
+.key.next-letter,
+.key.next-letter:hover,
+.key.next-letter:focus,
+.key.next-letter:focus-visible {
+  --pop-z: var(--key-pop-depth);
+  background: #fff;
+  color: #000;
+}
+
 .key.active,
-.key.dimmed.active {
+.key.dimmed.active,
+.key.following-letter.active,
+.key.next-letter.active {
   background: #ff0000;
   color: #fff;
 }
@@ -148,6 +178,7 @@ button {
   margin-top: -2.5px;
   background: #fff;
   border-radius: 50%;
+  mix-blend-mode: difference;
   pointer-events: none;
   z-index: 9999;
 }

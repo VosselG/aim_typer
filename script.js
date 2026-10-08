@@ -14,6 +14,10 @@ const CONFIG = {
   verticalDepth: 10,         // px. Top/bottom rows move TOWARD the viewer.
   curvePower: 1.7,           // curvature shape. Higher = flatter center, stronger edges.
 
+  followingLetterOpacity: 0.45, // 0-1. Brightness of the letter after the current target.
+  keyPopDepth: 28,           // px. How far the current target pops toward the viewer.
+  followingPopRatio: 0.5,    // 0-1. How far the following letter sits between base and current target.
+  keyPopDuration: 0.25,      // seconds. Ease-out duration for popping out and returning.
   keyFlashMs: 90,            // red flash duration.
   nextWordDelayMs: 180       // delay before the next word.
 };
@@ -51,18 +55,18 @@ function currentWord() {
 }
 
 function updateKeyDimming() {
-  // Only keep keys bright if that letter still appears somewhere
-  // in the untyped portion of the current word.
-  //
-  // Example: "purple"
-  // - Before typing: P stays bright because two P's are still needed.
-  // - After the first P: P stays bright because another P is still ahead.
-  // - After the second P: P dims because no P's remain.
-  const remainingLetters = new Set(currentWord().slice(typed.length).split(""));
+  const word = currentWord();
+  const nextLetter = word[typed.length] || null;
+  const followingLetter = word[typed.length + 1] || null;
 
   letterKeys.forEach((key) => {
     const letter = key.dataset.key;
-    key.classList.toggle("dimmed", !remainingLetters.has(letter));
+    const isNext = letter === nextLetter;
+    const isFollowing = !isNext && letter === followingLetter;
+
+    key.classList.toggle("next-letter", isNext);
+    key.classList.toggle("following-letter", isFollowing);
+    key.classList.toggle("dimmed", !isNext && !isFollowing);
   });
 }
 
@@ -117,11 +121,6 @@ function applyView() {
 }
 
 function warpKeys() {
-  // Remove the previous warp before measuring the flat keyboard.
-  letterKeys.forEach((key) => {
-    key.style.transform = "none";
-  });
-
   const keyboardRect = keyboard.getBoundingClientRect();
   const centerX = keyboardRect.left + keyboardRect.width / 2;
   const centerY = keyboardRect.top + keyboardRect.height / 2;
@@ -147,13 +146,31 @@ function warpKeys() {
     const yDepth = Math.pow(Math.abs(ny), CONFIG.curvePower) * CONFIG.verticalDepth;
     const z = xDepth + yDepth;
 
-    key.style.transform = `translateZ(${z}px) rotateX(${keyPitch}deg) rotateY(${keyYaw}deg)`;
+    key.style.setProperty("--warp-z", `${z}px`);
+    key.style.setProperty("--warp-pitch", `${keyPitch}deg`);
+    key.style.setProperty("--warp-yaw", `${keyYaw}deg`);
   });
 }
 
 function applyConfig() {
   document.documentElement.style.setProperty("--perspective", `${CONFIG.perspective}px`);
   document.documentElement.style.setProperty("--camera-z", `${CONFIG.perspective}px`);
+  document.documentElement.style.setProperty(
+    "--following-letter-opacity",
+    String(clamp(CONFIG.followingLetterOpacity, 0, 1))
+  );
+  document.documentElement.style.setProperty(
+    "--key-pop-depth",
+    `${Math.max(0, CONFIG.keyPopDepth)}px`
+  );
+  document.documentElement.style.setProperty(
+    "--following-pop-depth",
+    `${Math.max(0, CONFIG.keyPopDepth) * clamp(CONFIG.followingPopRatio, 0, 1)}px`
+  );
+  document.documentElement.style.setProperty(
+    "--key-pop-duration",
+    `${Math.max(0, CONFIG.keyPopDuration)}s`
+  );
   warpKeys();
   applyView();
 }
