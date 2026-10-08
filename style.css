@@ -5,6 +5,7 @@
   --camera-z: 600px;
   --following-letter-opacity: 0.45;
   --key-pop-duration: 0.25s;
+  --key-hit-color: #ff0000;
 
   --environment-opacity: 0.1;
   --environment-major-opacity: 0.4;
@@ -242,7 +243,7 @@ button {
 }
 
 .key.active::before {
-  background: #ff0000;
+  background: var(--key-hit-color);
 }
 
 .key.active::after {
@@ -269,6 +270,16 @@ button {
 
 .keyboard-active .key.next-letter::after {
   color: #000;
+}
+
+/* A repeated letter can remain the next target after a correct hit.
+   Its top proxy must still show the hit flash instead of covering it in white. */
+.keyboard-active .key.next-letter.active::before {
+  background: var(--key-hit-color);
+}
+
+.keyboard-active .key.next-letter.active::after {
+  color: #fff;
 }
 
 .keyboard-confetti .key,

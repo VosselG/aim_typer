@@ -7,6 +7,8 @@ const CONFIG = {
   mouseSensitivity: 0.10,   // degrees per mouse movement unit.
   maxYaw: 64,                // max camera look left/right in degrees.
   maxPitch: 32,              // max camera look up/down in degrees.
+  aimLerpEnabled: false,     // true/false. Smoothly ease the camera toward mouse input.
+  aimLerpStrength: 0.12,     // 0-1. Fraction of remaining aim distance closed per 60 Hz frame.
 
   horizontalWarp: 25,        // degrees. Outer keys rotate inward toward the viewer.
   verticalWarp: 5,           // degrees. Top/bottom rows rotate inward toward the viewer.
@@ -47,7 +49,8 @@ const CONFIG = {
   environmentSphereLongitudes: 12,
   environmentSphereLatitudes: 7,
 
-  keyFlashMs: 90,            // red flash duration.
+  keyHitColor: "#ff0000",   // hex. Background color used for every key hit flash.
+  keyFlashMs: 90,            // ms. Hit-flash duration.
   nextWordDelayMs: 180       // delay before the next word.
 };
 
@@ -68,6 +71,10 @@ let currentIndex = Math.floor(Math.random() * words.length);
 let typed = "";
 let cameraYaw = 0;
 let cameraPitch = 0;
+let targetCameraYaw = 0;
+let targetCameraPitch = 0;
+let aimLerpFrameId = 0;
+let lastAimLerpTime = 0;
 
 const scene = document.getElementById("scene");
 const world = document.getElementById("world");
@@ -115,6 +122,11 @@ function boundedInteger(value, fallback, min, max) {
   const numeric = Math.floor(Number(value));
   if (!Number.isFinite(numeric)) return clamp(fallback, min, max);
   return clamp(numeric, min, max);
+}
+
+function validHexColor(value, fallback = "#ff0000") {
+  const color = String(value ?? "").trim();
+  return /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/.test(color) ? color : fallback;
 }
 
 function greatestCommonDivisor(a, b) {
@@ -508,9 +520,30 @@ function pressLetter(letter) {
   }
 }
 
+const keyFlashTimers = new Map();
+
 function flashKey(key) {
-  key.classList.add("active");
-  window.setTimeout(() => key.classList.remove("active"), CONFIG.keyFlashMs);
+  if (!key) return;
+
+  const letter = key.dataset.key;
+  const baseKey = letterKeys.find((candidate) => candidate.dataset.key === letter);
+  const activeProxy = activeKeyByLetter.get(letter);
+  const flashTargets = [baseKey, activeProxy].filter(Boolean);
+
+  // Flash both the normal key and the top active-key proxy. This matters for
+  // repeated letters: the same key can remain the white target after a hit,
+  // so the proxy would otherwise cover the hit flash underneath it.
+  flashTargets.forEach((target) => target.classList.add("active"));
+
+  const previousTimer = keyFlashTimers.get(letter);
+  if (previousTimer) window.clearTimeout(previousTimer);
+
+  const timer = window.setTimeout(() => {
+    flashTargets.forEach((target) => target.classList.remove("active"));
+    keyFlashTimers.delete(letter);
+  }, Math.max(0, Number(CONFIG.keyFlashMs) || 0));
+
+  keyFlashTimers.set(letter, timer);
 }
 
 function randomFrom(items) {
@@ -697,6 +730,84 @@ function applyView() {
   environmentWorld.style.transform = transform;
 }
 
+// Optional cinematic/smoothed aim. Mouse input updates a target orientation,
+// then the visible camera eases toward it. The damping is normalized to a
+// 60 Hz reference so the feel stays consistent across frame rates.
+function aimLerpFactor(deltaMs) {
+  const strength = clamp(Number(CONFIG.aimLerpStrength) || 0, 0, 1);
+  if (strength <= 0) return 0;
+  if (strength >= 1) return 1;
+
+  const frameScale = Math.max(0, deltaMs) / (1000 / 60);
+  return 1 - Math.pow(1 - strength, frameScale);
+}
+
+function stopAimLerpLoop() {
+  if (aimLerpFrameId) {
+    window.cancelAnimationFrame(aimLerpFrameId);
+    aimLerpFrameId = 0;
+  }
+  lastAimLerpTime = 0;
+}
+
+function updateAimLerp(timestamp) {
+  aimLerpFrameId = 0;
+
+  if (!CONFIG.aimLerpEnabled) {
+    lastAimLerpTime = 0;
+    return;
+  }
+
+  if (!lastAimLerpTime) lastAimLerpTime = timestamp;
+  const deltaMs = Math.min(100, Math.max(0, timestamp - lastAimLerpTime));
+  lastAimLerpTime = timestamp;
+
+  const factor = aimLerpFactor(deltaMs || (1000 / 60));
+  cameraYaw += (targetCameraYaw - cameraYaw) * factor;
+  cameraPitch += (targetCameraPitch - cameraPitch) * factor;
+
+  const yawRemaining = Math.abs(targetCameraYaw - cameraYaw);
+  const pitchRemaining = Math.abs(targetCameraPitch - cameraPitch);
+
+  if (yawRemaining < 0.001 && pitchRemaining < 0.001) {
+    cameraYaw = targetCameraYaw;
+    cameraPitch = targetCameraPitch;
+    applyView();
+    lastAimLerpTime = 0;
+    return;
+  }
+
+  applyView();
+  aimLerpFrameId = window.requestAnimationFrame(updateAimLerp);
+}
+
+function ensureAimLerpLoop() {
+  if (!CONFIG.aimLerpEnabled || aimLerpFrameId) return;
+  lastAimLerpTime = 0;
+  aimLerpFrameId = window.requestAnimationFrame(updateAimLerp);
+}
+
+function setAimTyperAimLerp(enabled) {
+  const nextEnabled = Boolean(enabled);
+  CONFIG.aimLerpEnabled = nextEnabled;
+
+  // Toggling either direction preserves the camera's current visible angle.
+  // This prevents switching the feature from causing an orientation jump.
+  targetCameraYaw = cameraYaw;
+  targetCameraPitch = cameraPitch;
+
+  if (nextEnabled) {
+    ensureAimLerpLoop();
+  } else {
+    stopAimLerpLoop();
+    applyView();
+  }
+
+  return CONFIG.aimLerpEnabled;
+}
+
+window.setAimTyperAimLerp = setAimTyperAimLerp;
+
 function copyWarpToOverlays(letter, z, pitch, yaw) {
   const overlayKeys = [confettiKeyByLetter.get(letter), activeKeyByLetter.get(letter)];
 
@@ -774,6 +885,10 @@ function applyConfig() {
     "--key-pop-duration",
     `${Math.max(0, CONFIG.keyPopDuration)}s`
   );
+  document.documentElement.style.setProperty(
+    "--key-hit-color",
+    validHexColor(CONFIG.keyHitColor)
+  );
 
   document.documentElement.style.setProperty(
     "--environment-opacity",
@@ -819,6 +934,23 @@ function fireAtCrosshair() {
 document.addEventListener("mousemove", (event) => {
   if (document.pointerLockElement !== scene) return;
 
+  if (CONFIG.aimLerpEnabled) {
+    targetCameraYaw = clamp(
+      targetCameraYaw + event.movementX * CONFIG.mouseSensitivity,
+      -CONFIG.maxYaw,
+      CONFIG.maxYaw
+    );
+
+    targetCameraPitch = clamp(
+      targetCameraPitch + event.movementY * CONFIG.mouseSensitivity,
+      -CONFIG.maxPitch,
+      CONFIG.maxPitch
+    );
+
+    ensureAimLerpLoop();
+    return;
+  }
+
   cameraYaw = clamp(
     cameraYaw + event.movementX * CONFIG.mouseSensitivity,
     -CONFIG.maxYaw,
@@ -831,6 +963,8 @@ document.addEventListener("mousemove", (event) => {
     CONFIG.maxPitch
   );
 
+  targetCameraYaw = cameraYaw;
+  targetCameraPitch = cameraPitch;
   applyView();
 });
 

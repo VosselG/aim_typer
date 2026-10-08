@@ -176,3 +176,16 @@ GRID CELL TERMINATION
 - Never leave a partial/cut-off grid cell at a surface edge.
 - Use one shared snapped cell size across box width, height, and depth so adjacent surfaces stay aligned.
 - Interior wall divisions are drawn separately from the twelve physical box edges; do not double-draw boundary lines.
+
+AIM LERP / CINEMATIC AIM
+- Smoothed aim is optional and must default OFF.
+- `aimLerpEnabled` controls whether camera orientation eases toward mouse-input targets.
+- `aimLerpStrength` controls damping strength and should be frame-rate normalized.
+- Disabling/enabling smoothing must preserve the currently visible yaw/pitch without a camera jump.
+- Smoothing must respect the same `maxYaw`, `maxPitch`, perspective, and shared world transform as immediate aim.
+- Physical keyboard input remains disabled; this feature changes mouse-look motion only.
+
+Hit-flash rule:
+- Every key click that triggers the hit flash must visibly show the configured hit color, including when the same letter remains the next target in a repeated-letter sequence.
+- The hit color is controlled by CONFIG.keyHitColor as a hex value.
+- Re-triggering the same key before its flash ends restarts the flash timer rather than allowing an older timer to cut the new flash short.
