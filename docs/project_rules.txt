@@ -54,10 +54,14 @@ Words and typing logic
 
 3D key motion
 -------------
-- The active target key pops smoothly toward the player.
-- The following target sits between the active target depth and the base keyboard depth.
-- When the active key is clicked correctly, it eases back into the keyboard.
+- The active target key pops smoothly outward from its own curved key face, not along one shared/global forward axis.
+- Each key's pop direction is its local outward normal derived from the same horizontal/vertical rotations that make that key face the player.
+- Center keys therefore pop mostly straight toward the player; left/right and upper/lower keys inherit the keyboard curvature direction.
+- The following target uses the same local-normal direction at `followingPopRatio` of the full active pop distance.
+- Pop distance is measured as a consistent vector magnitude for every key; curvature angle must not change the configured distance.
+- When the active key is clicked correctly, it eases back along the exact inverse of its protrusion path.
 - Pop-out and return use ease-out motion.
+- Never implement pop by appending transforms repeatedly; calculate final offsets from cached base geometry so repeated letters cannot accumulate drift.
 - keyPopDuration is configurable and currently defaults to 0.25 seconds.
 
 Confetti / symbol burst
@@ -72,9 +76,11 @@ Confetti / symbol burst
   - pale green: #c9f7c5
   - pale yellow: #fff3b0
   - pale blue: #bfe8ff
+- Confetti can be globally enabled/disabled with `confettiEnabled` in CONFIG. Runtime iteration may use `setAimTyperConfetti(true)` or `setAimTyperConfetti(false)` from DevTools.
 - Current confetti parameters:
+  confettiEnabled: false
   confettiCount: 3
-  confettiShootDistance: 128
+  confettiShootDistance: 64
   confettiShootDuration: 0.18
   confettiFloatDistance: 34
   confettiFloatDuration: 0.85
@@ -88,9 +94,9 @@ Current 3D parameters
 - mouseSensitivity: 0.10
 - maxYaw: 64
 - maxPitch: 32
-- horizontalWarp: 35
+- horizontalWarp: 25
 - verticalWarp: 5
-- horizontalDepth: 42
+- horizontalDepth: 64
 - verticalDepth: 10
 - curvePower: 1.7
 - followingLetterOpacity: 0.45
@@ -108,36 +114,65 @@ Design intent
 
 3D world and visual layer architecture
 --------------------------------------
-- There is ONE authoritative 3D world/camera transform. Apply mouse-look rotation to that world once.
-- Never duplicate the full world/camera transform across separate sibling worlds; doing so changed the perceived perspective and is considered a regression.
-- The base keyboard, confetti layer, active-key layer, and diagnostic grid all live inside the same 3D world and inherit the same camera transform.
-- The keyboard itself uses three visual layers with forced order:
-  1. normal grey/dark-grey keyboard
-  2. confetti
-  3. active white target key
-- Grey/dark-grey keys must never occlude confetti, regardless of keyboard curvature/depth.
-- The active white target must always render above confetti.
-- Confetti must remain locked to the keyboard/world and must never become screen-space/cursor-space.
+- The accepted keyboard/gameplay CSS 3D world is authoritative and must not have its perspective, transform origin, or curvature changed by rendering fixes.
+- Mouse-look camera state is a single yaw/pitch source of truth. Any synchronized visual world must receive the exact same camera transform string; no layer may invent its own camera math.
+- The keyboard remains in its original CSS 3D world so its perspective is unchanged.
+- The environment enclosure renders in a separate non-interactive synchronized 3D world behind gameplay. This separation exists specifically so enclosure geometry cannot alter the keyboard's 3D rendering context.
+- The confetti proxy anchors remain inside the keyboard/world coordinate system. They are invisible and exist only to provide correct world-space projection.
+- Visible confetti glyphs are composited in a fixed screen layer above gameplay, but their position is recalculated every animation frame from those world-space anchors. This is allowed only because it preserves world anchoring while forcing reliable render order.
+- Confetti must never use the cursor/crosshair as its position source and must never stay fixed to the screen while the camera moves.
+- Grey/dark-grey and preview keys must never occlude confetti.
+- The active white target is the only key allowed to visually occlude confetti; visible glyphs are masked while intersecting the active key.
+- Do not reintroduce sibling keyboard worlds, isolation, flattening, or other stacking fixes that alter the accepted keyboard perspective.
 
-3D diagnostic grid
-------------------
-- Keep a true 3D diagnostic lattice available in the scene so perspective/orientation regressions are immediately visible.
-- "3D grid" means line geometry distributed through X, Y, and Z. Do not substitute a 2D grid texture/plane that is merely transformed into 3D space.
-- The lattice shares the exact same single world/camera transform as the keyboard.
-- The lattice must make depth obvious when the player yaws/pitches the view.
-- Grid visibility and geometry are controlled from CONFIG.
-- Current grid parameters:
-  debugGridEnabled: true
-  debugGridWidth: 1152
-  debugGridHeight: 640
-  debugGridDepth: 640
-  debugGridSpacing: 80
-  debugGridCenterZ: -120
-  debugGridOpacity: 0.14
-  debugGridAxisOpacity: 0.42
+3D environment enclosure
+------------------------
+- Do not use the previous volumetric X/Y/Z DOM lattice. It was too expensive and must not be reintroduced unless explicitly requested.
+- The environment is a lightweight boundary shell that wraps around the whole play area rather than functioning as front-facing scenery.
+- The enclosure is controlled by CONFIG and supports exactly two modes: "box" and "sphere".
+- `environmentShape: "box"` uses a complete six-sided room around the play space: front, back, left, right, ceiling, and floor.
+- Box wall grid markings are lightweight CSS surface grids; they are not a volumetric world lattice.
+- Box face grids are offset away from wall boundaries. The 12 physical cube edges are drawn exactly once as dedicated lines using the same opacity/thickness as ordinary grid lines, preventing bright/thick double-drawn seams.
+- `environmentShape: "sphere"` uses a small number of true 3D latitude/longitude ring elements to define a surrounding spherical shell.
+- Sphere latitude rings must shrink according to the sphere equation as they approach the poles.
+- The enclosure is transparent except for lines/borders, pointer-events disabled, and visually behind gameplay.
+- The enclosure uses the same camera yaw/pitch state as gameplay but lives in a separate synchronized environment world so it cannot modify keyboard perspective.
+- Mouse movement only rotates existing worlds; it must never regenerate enclosure geometry.
+- The enclosure should remain low-cost: box mode uses six wall elements; sphere mode uses only the configured small ring counts.
+- Manual shape switching is done with `environmentShape` in CONFIG. Runtime iteration may use `setAimTyperEnvironment("box")` or `setAimTyperEnvironment("sphere")` from DevTools.
+- Current enclosure parameters:
+  environmentEnabled: true
+  environmentShape: "box"
+  environmentCenterX: 0
+  environmentCenterY: 0
+  environmentCenterZ: 0
+  environmentOpacity: 0.1
+  environmentMajorOpacity: 0.4
+  environmentLineThickness: 2
+  environmentBoxWidth: 2400
+  environmentBoxHeight: 1600
+  environmentBoxDepth: 2400
+  environmentBoxGridSize: 160
+  environmentSphereRadius: 1400
+  environmentSphereLongitudes: 12
+  environmentSphereLatitudes: 7
 
 3D curvature preservation
 -------------------------
 - Every keyboard layer and every warped key must use transform-style: preserve-3d.
 - Never flatten a keyboard layer to force visual stacking; flattening destroys the visible per-key Z-depth/rotation curvature. Avoid flattening/grouping properties such as isolation:isolate on these 3D layers.
 - The keyboard bend is a core visual/interaction behavior and must remain visibly 3D after any rendering-layer change.
+- Key pop displacement must be calculated from cached per-key base geometry (`warpZ`, pitch, yaw, and local outward normal) and must not be allowed to influence future curvature measurement.
+- When recalculating the keyboard curve, temporarily clear active/preview pop offsets, derive normals from the base curve, then restore current target states.
+
+Implementation plans
+--------------------
+- Always write implementation plans as Markdown files under docs/implement-plans/.
+- Keep full implementation plans out of chat; chat should only link to the plan artifact when appropriate.
+- A plan request is documentation-only. Do not implement the plan until the user explicitly asks to proceed.
+
+GRID CELL TERMINATION
+- Box enclosure grids must end on complete square cells at every wall boundary.
+- Never leave a partial/cut-off grid cell at a surface edge.
+- Use one shared snapped cell size across box width, height, and depth so adjacent surfaces stay aligned.
+- Interior wall divisions are drawn separately from the twelve physical box edges; do not double-draw boundary lines.

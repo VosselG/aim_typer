@@ -8,9 +8,11 @@
 </head>
 <body>
   <main id="scene" class="scene" aria-label="aim_typer 3D aimer">
-    <div id="world" class="world">
-      <div id="debugGrid" class="debug-grid-stage" aria-hidden="true"></div>
+    <div id="environmentWorld" class="environment-world" aria-hidden="true">
+      <div id="environment" class="environment-stage"></div>
+    </div>
 
+    <div id="world" class="world">
       <div class="typer-container">
         <div id="word" class="word" aria-live="polite"></div>
 
@@ -59,6 +61,7 @@
     </div>
   </main>
 
+  <div id="confettiScreen" class="confetti-screen-layer" aria-hidden="true"></div>
   <div class="crosshair" aria-hidden="true"></div>
 
   <script src="script.js"></script>

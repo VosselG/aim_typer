@@ -8,9 +8,9 @@ const CONFIG = {
   maxYaw: 64,                // max camera look left/right in degrees.
   maxPitch: 32,              // max camera look up/down in degrees.
 
-  horizontalWarp: 35,        // degrees. Outer keys rotate inward toward the viewer.
+  horizontalWarp: 25,        // degrees. Outer keys rotate inward toward the viewer.
   verticalWarp: 5,           // degrees. Top/bottom rows rotate inward toward the viewer.
-  horizontalDepth: 42,       // px. Outer keys move TOWARD the viewer.
+  horizontalDepth: 64,       // px. Outer keys move TOWARD the viewer.
   verticalDepth: 10,         // px. Top/bottom rows move TOWARD the viewer.
   curvePower: 1.7,           // curvature shape. Higher = flatter center, stronger edges.
 
@@ -19,8 +19,9 @@ const CONFIG = {
   followingPopRatio: 0.5,    // 0-1. How far the following letter sits between base and current target.
   keyPopDuration: 0.25,      // seconds. Ease-out duration for popping out and returning.
 
+  confettiEnabled: false,     // true/false. Enable or disable the symbol burst.
   confettiCount: 3,          // symbols released per click.
-  confettiShootDistance: 128, // px. Initial sideways burst distance.
+  confettiShootDistance: 64, // px. Initial sideways burst distance.
   confettiShootDuration: 0.18, // seconds. Ease-out burst duration.
   confettiFloatDistance: 34, // px. How far symbols drift downward afterward.
   confettiFloatDuration: 0.85, // seconds. Slow fall + fade duration.
@@ -28,14 +29,23 @@ const CONFIG = {
   confettiSymbols: ["*"],
   confettiColors: ["#c9f7c5", "#fff3b0", "#bfe8ff"], // pale green, yellow, blue only.
 
-  debugGridEnabled: true,     // true/false. True 3D lattice made from X/Y/Z lines.
-  debugGridWidth: 1152,       // px. Total X span.
-  debugGridHeight: 640,       // px. Total Y span.
-  debugGridDepth: 640,        // px. Total Z span.
-  debugGridSpacing: 80,       // px. Distance between lattice lines.
-  debugGridCenterZ: -120,     // px. Moves the entire lattice forward/back.
-  debugGridOpacity: 0.14,     // 0-1. Regular lattice line opacity.
-  debugGridAxisOpacity: 0.42, // 0-1. X/Y/Z center-axis opacity.
+  environmentEnabled: true,
+  environmentShape: "box",       // "box" or "sphere".
+  environmentCenterX: 0,          // px. Enclosure center in world space.
+  environmentCenterY: 0,          // px. Enclosure center in world space.
+  environmentCenterZ: 0,          // px. Enclosure center in world space.
+  environmentOpacity: 0.1,       // 0-1. Surface-grid / normal ring visibility.
+  environmentMajorOpacity: 0.4,  // 0-1. Box borders / major sphere rings.
+  environmentLineThickness: 2,    // px.
+
+  environmentBoxWidth: 2400,      // px. Full enclosing box width.
+  environmentBoxHeight: 1600,     // px. Full enclosing box height.
+  environmentBoxDepth: 2400,      // px. Full enclosing box depth.
+  environmentBoxGridSize: 160,    // px. Preferred square-cell size; snaps to a shared divisor so every wall ends on full cells.
+
+  environmentSphereRadius: 1400,  // px. Full shell radius around the play space.
+  environmentSphereLongitudes: 12,
+  environmentSphereLatitudes: 7,
 
   keyFlashMs: 90,            // red flash duration.
   nextWordDelayMs: 180       // delay before the next word.
@@ -61,11 +71,13 @@ let cameraPitch = 0;
 
 const scene = document.getElementById("scene");
 const world = document.getElementById("world");
+const environmentWorld = document.getElementById("environmentWorld");
 const wordEl = document.getElementById("word");
 const keyboard = document.getElementById("keyboard");
 const confettiKeyboard = document.getElementById("confettiKeyboard");
 const activeKeyboard = document.getElementById("activeKeyboard");
-const debugGrid = document.getElementById("debugGrid");
+const environment = document.getElementById("environment");
+const confettiScreen = document.getElementById("confettiScreen");
 
 const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
 
@@ -79,6 +91,11 @@ const activeKeys = [...activeKeyboard.querySelectorAll("[data-key]")];
 const confettiKeyByLetter = new Map(confettiKeys.map((key) => [key.dataset.key, key]));
 const activeKeyByLetter = new Map(activeKeys.map((key) => [key.dataset.key, key]));
 
+// Cached base geometry for each key. Pop motion is derived from the same
+// rotations that make the curved key face the player, so the key extrudes
+// along its own outward normal instead of one shared world-Z direction.
+const keyGeometryByLetter = new Map();
+
 [...confettiKeys, ...activeKeys].forEach((key) => {
   key.tabIndex = -1;
   key.removeAttribute("aria-label");
@@ -88,88 +105,352 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function centeredPositions(span, spacing) {
-  const safeSpan = Math.max(0, Number(span) || 0);
-  const safeSpacing = Math.max(4, Number(spacing) || 4);
-  const half = safeSpan / 2;
-  const values = [0];
-
-  for (let distance = safeSpacing; distance <= half + 0.001; distance += safeSpacing) {
-    values.push(distance, -distance);
-  }
-
-  values.sort((a, b) => a - b);
-  return values;
+function positiveNumber(value, fallback, minimum = 1) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return Math.max(minimum, fallback);
+  return Math.max(minimum, numeric);
 }
 
-function addGridLine(axis, a, b, start, length, isAxis = false) {
-  const line = document.createElement("span");
-  line.className = `debug-grid-line${isAxis ? " axis" : ""}`;
-  line.style.width = `${Math.max(1, length)}px`;
+function boundedInteger(value, fallback, min, max) {
+  const numeric = Math.floor(Number(value));
+  if (!Number.isFinite(numeric)) return clamp(fallback, min, max);
+  return clamp(numeric, min, max);
+}
 
-  if (axis === "x") {
-    // X line: starts at x=start, positioned at y=a, z=b.
-    line.style.transform = `translate3d(${start}px, ${a}px, ${b}px)`;
-  } else if (axis === "y") {
-    // Y line: local X axis is rotated so it extends downward through Y.
-    line.style.transform = `translate3d(${a}px, ${start}px, ${b}px) rotateZ(90deg)`;
+function greatestCommonDivisor(a, b) {
+  let left = Math.max(1, Math.round(Math.abs(a)));
+  let right = Math.max(1, Math.round(Math.abs(b)));
+
+  while (right !== 0) {
+    const remainder = left % right;
+    left = right;
+    right = remainder;
+  }
+
+  return left;
+}
+
+function chooseBoxGridCellSize(width, height, depth, preferredSize) {
+  // One shared cell size is used across all six faces. By choosing a divisor
+  // common to width, height, and depth, every surface ends on a complete
+  // square cell and shared wall divisions stay aligned at the cube edges.
+  const common = greatestCommonDivisor(greatestCommonDivisor(width, height), depth);
+  const preferred = positiveNumber(preferredSize, 160, 1);
+  let best = 1;
+  let bestDistance = Math.abs(preferred - 1);
+
+  for (let divisor = 1; divisor * divisor <= common; divisor += 1) {
+    if (common % divisor !== 0) continue;
+
+    const paired = common / divisor;
+    for (const candidate of [divisor, paired]) {
+      const distance = Math.abs(candidate - preferred);
+      if (distance < bestDistance || (distance === bestDistance && candidate > best)) {
+        best = candidate;
+        bestDistance = distance;
+      }
+    }
+  }
+
+  return best;
+}
+
+function addBoxFaceGrid(face, width, height, cellSize) {
+  const columns = Math.max(1, Math.round(width / cellSize));
+  const rows = Math.max(1, Math.round(height / cellSize));
+
+  // Only interior divisions are drawn here. The twelve physical box edges are
+  // rendered once by buildBoxEnvironment(), preventing bright/doubled borders.
+  for (let column = 1; column < columns; column += 1) {
+    const line = document.createElement("div");
+    line.className = "environment-box-grid-line environment-box-grid-line--vertical";
+    line.style.left = `${column * cellSize}px`;
+    face.appendChild(line);
+  }
+
+  for (let row = 1; row < rows; row += 1) {
+    const line = document.createElement("div");
+    line.className = "environment-box-grid-line environment-box-grid-line--horizontal";
+    line.style.top = `${row * cellSize}px`;
+    face.appendChild(line);
+  }
+}
+
+function createBoxFace(className, width, height, transform, cellSize) {
+  const face = document.createElement("div");
+  face.className = `environment-box-face ${className}`;
+  face.style.width = `${width}px`;
+  face.style.height = `${height}px`;
+  face.style.marginLeft = `${-width / 2}px`;
+  face.style.marginTop = `${-height / 2}px`;
+  face.style.transform = transform;
+  addBoxFaceGrid(face, width, height, cellSize);
+  return face;
+}
+
+function createBoxEdge(length, transform) {
+  const edge = document.createElement("div");
+  edge.className = "environment-box-edge";
+  edge.style.width = `${length}px`;
+  edge.style.marginLeft = `${-length / 2}px`;
+  edge.style.transform = transform;
+  return edge;
+}
+
+function buildBoxEnvironment(fragment) {
+  const width = Math.round(positiveNumber(CONFIG.environmentBoxWidth, 2400, 200));
+  const height = Math.round(positiveNumber(CONFIG.environmentBoxHeight, 1600, 200));
+  const depth = Math.round(positiveNumber(CONFIG.environmentBoxDepth, 2400, 200));
+  const cellSize = chooseBoxGridCellSize(
+    width,
+    height,
+    depth,
+    CONFIG.environmentBoxGridSize
+  );
+
+  // Complete six-sided room. The enclosure now surrounds the player/camera
+  // reference and the keyboard instead of behaving like front-facing scenery.
+  fragment.appendChild(
+    createBoxFace(
+      "environment-box-face--back",
+      width,
+      height,
+      `translateZ(${-depth / 2}px)`,
+      cellSize
+    )
+  );
+
+  fragment.appendChild(
+    createBoxFace(
+      "environment-box-face--front",
+      width,
+      height,
+      `translateZ(${depth / 2}px) rotateY(180deg)`,
+      cellSize
+    )
+  );
+
+  fragment.appendChild(
+    createBoxFace(
+      "environment-box-face--left",
+      depth,
+      height,
+      `translateX(${-width / 2}px) rotateY(90deg)`,
+      cellSize
+    )
+  );
+
+  fragment.appendChild(
+    createBoxFace(
+      "environment-box-face--right",
+      depth,
+      height,
+      `translateX(${width / 2}px) rotateY(-90deg)`,
+      cellSize
+    )
+  );
+
+  fragment.appendChild(
+    createBoxFace(
+      "environment-box-face--top",
+      width,
+      depth,
+      `translateY(${-height / 2}px) rotateX(-90deg)`,
+      cellSize
+    )
+  );
+
+  fragment.appendChild(
+    createBoxFace(
+      "environment-box-face--bottom",
+      width,
+      depth,
+      `translateY(${height / 2}px) rotateX(90deg)`,
+      cellSize
+    )
+  );
+
+  // Draw each physical box edge exactly once. Face grids are offset away
+  // from their boundaries, so shared corners never stack two or three lines.
+  // Edges intentionally use the same opacity/thickness as ordinary grid lines.
+  const halfW = width / 2;
+  const halfH = height / 2;
+  const halfD = depth / 2;
+
+  // X-axis edges: top/bottom × front/back.
+  [-halfH, halfH].forEach((y) => {
+    [-halfD, halfD].forEach((z) => {
+      fragment.appendChild(createBoxEdge(width, `translate3d(0px, ${y}px, ${z}px)`));
+    });
+  });
+
+  // Y-axis edges: left/right × front/back.
+  [-halfW, halfW].forEach((x) => {
+    [-halfD, halfD].forEach((z) => {
+      fragment.appendChild(
+        createBoxEdge(height, `translate3d(${x}px, 0px, ${z}px) rotateZ(90deg)`)
+      );
+    });
+  });
+
+  // Z-axis edges: left/right × top/bottom.
+  [-halfW, halfW].forEach((x) => {
+    [-halfH, halfH].forEach((y) => {
+      fragment.appendChild(
+        createBoxEdge(depth, `translate3d(${x}px, ${y}px, 0px) rotateY(90deg)`)
+      );
+    });
+  });
+}
+
+function createSphereRing(radius, transform, isMajor = false) {
+  const diameter = Math.max(2, radius * 2);
+  const ring = document.createElement("div");
+  ring.className = `environment-sphere-ring${isMajor ? " environment-sphere-ring--major" : ""}`;
+  ring.style.width = `${diameter}px`;
+  ring.style.height = `${diameter}px`;
+  ring.style.marginLeft = `${-diameter / 2}px`;
+  ring.style.marginTop = `${-diameter / 2}px`;
+  ring.style.transform = transform;
+  return ring;
+}
+
+function buildSphereEnvironment(fragment) {
+  const radius = positiveNumber(CONFIG.environmentSphereRadius, 1400, 100);
+  const longitudeCount = boundedInteger(CONFIG.environmentSphereLongitudes, 12, 3, 32);
+  const latitudeCount = boundedInteger(CONFIG.environmentSphereLatitudes, 7, 1, 24);
+
+  // A CSS circle in the XY plane is a great-circle longitude. Rotating the
+  // plane around Y creates evenly distributed longitude references.
+  for (let index = 0; index < longitudeCount; index += 1) {
+    const angle = index * (180 / longitudeCount);
+    const normalized = ((angle % 90) + 90) % 90;
+    const isMajor = Math.abs(normalized) < 0.001;
+    fragment.appendChild(
+      createSphereRing(radius, `rotateY(${angle}deg)`, isMajor)
+    );
+  }
+
+  // Latitude rings use the sphere equation so rings correctly shrink toward
+  // the poles instead of being identical flat circles stacked in Y.
+  for (let index = 0; index < latitudeCount; index += 1) {
+    const latitudeDegrees = -90 + (index + 1) * (180 / (latitudeCount + 1));
+    const latitudeRadians = latitudeDegrees * Math.PI / 180;
+    const y = Math.sin(latitudeRadians) * radius;
+    const ringRadius = Math.max(1, Math.cos(latitudeRadians) * radius);
+    const isMajor = Math.abs(latitudeDegrees) < 0.001;
+
+    fragment.appendChild(
+      createSphereRing(
+        ringRadius,
+        `translateY(${y}px) rotateX(90deg)`,
+        isMajor
+      )
+    );
+  }
+}
+
+function buildEnvironment() {
+  environment.replaceChildren();
+
+  if (!CONFIG.environmentEnabled) {
+    environment.classList.add("is-hidden");
+    return;
+  }
+
+  environment.classList.remove("is-hidden");
+  environment.style.transform = `translate3d(${Number(CONFIG.environmentCenterX) || 0}px, ${Number(CONFIG.environmentCenterY) || 0}px, ${Number(CONFIG.environmentCenterZ) || 0}px)`;
+
+  const shape = String(CONFIG.environmentShape || "box").toLowerCase();
+  const normalizedShape = shape === "sphere" ? "sphere" : "box";
+  CONFIG.environmentShape = normalizedShape;
+  environment.dataset.shape = normalizedShape;
+
+  const fragment = document.createDocumentFragment();
+
+  if (normalizedShape === "sphere") {
+    buildSphereEnvironment(fragment);
   } else {
-    // Z line: local X axis is rotated so it extends forward through Z.
-    line.style.transform = `translate3d(${a}px, ${b}px, ${start}px) rotateY(-90deg)`;
+    buildBoxEnvironment(fragment);
   }
 
-  debugGrid.appendChild(line);
+  environment.appendChild(fragment);
 }
 
-function buildDebugGrid() {
-  debugGrid.replaceChildren();
-
-  const width = Math.max(0, Number(CONFIG.debugGridWidth) || 0);
-  const height = Math.max(0, Number(CONFIG.debugGridHeight) || 0);
-  const depth = Math.max(0, Number(CONFIG.debugGridDepth) || 0);
-  const spacing = Math.max(4, Number(CONFIG.debugGridSpacing) || 4);
-  const centerZ = Number(CONFIG.debugGridCenterZ) || 0;
-
-  const xs = centeredPositions(width, spacing);
-  const ys = centeredPositions(height, spacing);
-  const zsLocal = centeredPositions(depth, spacing);
-  const zs = zsLocal.map((z) => z + centerZ);
-
-  const xStart = -width / 2;
-  const yStart = -height / 2;
-  const zStart = centerZ - depth / 2;
-
-  // Actual 3D lattice: lines run along all three axes throughout the volume.
-  // This is not a textured 2D plane tilted in 3D.
-  for (const y of ys) {
-    for (let zi = 0; zi < zs.length; zi += 1) {
-      const z = zs[zi];
-      addGridLine("x", y, z, xStart, width, y === 0 && zsLocal[zi] === 0);
-    }
+function setEnvironmentShape(shape) {
+  const normalized = String(shape || "").toLowerCase();
+  if (normalized !== "box" && normalized !== "sphere") {
+    return CONFIG.environmentShape;
   }
 
-  for (const x of xs) {
-    for (let zi = 0; zi < zs.length; zi += 1) {
-      const z = zs[zi];
-      addGridLine("y", x, z, yStart, height, x === 0 && zsLocal[zi] === 0);
-    }
-  }
-
-  for (const x of xs) {
-    for (const y of ys) {
-      addGridLine("z", x, y, zStart, depth, x === 0 && y === 0);
-    }
-  }
+  CONFIG.environmentShape = normalized;
+  buildEnvironment();
+  return CONFIG.environmentShape;
 }
+
+window.setAimTyperEnvironment = setEnvironmentShape;
 
 function currentWord() {
   return words[currentIndex];
+}
+
+function degreesToRadians(degrees) {
+  return degrees * Math.PI / 180;
+}
+
+function localNormalFromWarp(pitchDegrees, yawDegrees) {
+  // The key transform is: translate(...) rotateX(pitch) rotateY(yaw).
+  // CSS applies the rightmost rotation first, so a local +Z face normal is
+  // rotated by Y, then by X. This mirrors the existing visual orientation.
+  const pitch = degreesToRadians(pitchDegrees);
+  const yaw = degreesToRadians(yawDegrees);
+  const cosPitch = Math.cos(pitch);
+  const sinPitch = Math.sin(pitch);
+  const cosYaw = Math.cos(yaw);
+  const sinYaw = Math.sin(yaw);
+
+  return {
+    x: sinYaw,
+    y: -sinPitch * cosYaw,
+    z: cosPitch * cosYaw
+  };
+}
+
+function setRawPopOffset(key, x, y, z) {
+  if (!key) return;
+  key.style.setProperty("--pop-x", `${x}px`);
+  key.style.setProperty("--pop-y", `${y}px`);
+  key.style.setProperty("--pop-z", `${z}px`);
+}
+
+function setKeyPopDistance(key, distance) {
+  if (!key) return;
+
+  const geometry = keyGeometryByLetter.get(key.dataset.key);
+  if (!geometry) {
+    setRawPopOffset(key, 0, 0, 0);
+    return;
+  }
+
+  const amount = Math.max(0, Number(distance) || 0);
+  setRawPopOffset(
+    key,
+    geometry.normalX * amount,
+    geometry.normalY * amount,
+    geometry.normalZ * amount
+  );
+}
+
+function clearKeyPopOffsets() {
+  [...letterKeys, ...activeKeys].forEach((key) => setRawPopOffset(key, 0, 0, 0));
 }
 
 function updateKeyDimming() {
   const word = currentWord();
   const nextLetter = word[typed.length] || null;
   const followingLetter = word[typed.length + 1] || null;
+  const fullPop = Math.max(0, Number(CONFIG.keyPopDepth) || 0);
+  const previewPop = fullPop * clamp(CONFIG.followingPopRatio, 0, 1);
 
   letterKeys.forEach((key) => {
     const letter = key.dataset.key;
@@ -179,10 +460,12 @@ function updateKeyDimming() {
     key.classList.toggle("next-letter", isNext);
     key.classList.toggle("following-letter", isFollowing);
     key.classList.toggle("dimmed", !isNext && !isFollowing);
+    setKeyPopDistance(key, isNext ? fullPop : (isFollowing ? previewPop : 0));
 
     const activeProxy = activeKeyByLetter.get(letter);
     if (activeProxy) {
       activeProxy.classList.toggle("next-letter", isNext);
+      setKeyPopDistance(activeProxy, isNext ? fullPop : 0);
     }
   });
 }
@@ -234,7 +517,124 @@ function randomFrom(items) {
   return items[Math.floor(Math.random() * items.length)];
 }
 
+const activeParticles = [];
+let particleFrameId = 0;
+
+function easeOutCubic(value) {
+  const t = clamp(value, 0, 1);
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function rectsOverlap(a, b) {
+  return !(
+    a.right <= b.left ||
+    a.left >= b.right ||
+    a.bottom <= b.top ||
+    a.top >= b.bottom
+  );
+}
+
+function removeParticle(particle) {
+  particle.anchor.remove();
+  particle.glyph.remove();
+}
+
+function clearConfetti() {
+  activeParticles.splice(0).forEach(removeParticle);
+  if (particleFrameId) {
+    window.cancelAnimationFrame(particleFrameId);
+    particleFrameId = 0;
+  }
+}
+
+function setConfettiEnabled(enabled) {
+  CONFIG.confettiEnabled = Boolean(enabled);
+  if (!CONFIG.confettiEnabled) clearConfetti();
+  return CONFIG.confettiEnabled;
+}
+
+window.setAimTyperConfetti = setConfettiEnabled;
+
+function updateParticles(timestamp) {
+  particleFrameId = 0;
+
+  const activeKey = keyboard.querySelector(".key.next-letter");
+  const activeRect = activeKey ? activeKey.getBoundingClientRect() : null;
+
+  for (let index = activeParticles.length - 1; index >= 0; index -= 1) {
+    const particle = activeParticles[index];
+    const elapsed = Math.max(0, timestamp - particle.startTime);
+    const totalDuration = particle.shootDurationMs + particle.floatDurationMs;
+
+    if (elapsed >= totalDuration) {
+      removeParticle(particle);
+      activeParticles.splice(index, 1);
+      continue;
+    }
+
+    let x;
+    let y;
+    let rotation;
+    let fadeOpacity;
+
+    if (elapsed <= particle.shootDurationMs) {
+      const progress = particle.shootDurationMs > 0
+        ? elapsed / particle.shootDurationMs
+        : 1;
+      const eased = easeOutCubic(progress);
+
+      x = particle.burstX * eased;
+      y = particle.burstY * eased;
+      rotation = particle.rotation * eased;
+      fadeOpacity = 1;
+    } else {
+      const floatElapsed = elapsed - particle.shootDurationMs;
+      const floatProgress = particle.floatDurationMs > 0
+        ? clamp(floatElapsed / particle.floatDurationMs, 0, 1)
+        : 1;
+
+      x = particle.burstX + particle.floatX * floatProgress;
+      y = particle.burstY + particle.floatY * floatProgress;
+      rotation = particle.rotation + particle.floatRotation * floatProgress;
+      fadeOpacity = 1 - floatProgress;
+    }
+
+    // Invisible world-space anchor: this receives the exact same CSS 3D
+    // projection as the keyboard. The visible glyph is then composited in a
+    // fixed overlay using the anchor's projected screen position.
+    particle.anchor.style.transform = `translate3d(calc(-50% + ${x}px), calc(-50% + ${y}px), ${particle.sourceDepth}px)`;
+
+    const anchorRect = particle.anchor.getBoundingClientRect();
+    const screenX = anchorRect.left + anchorRect.width / 2;
+    const screenY = anchorRect.top + anchorRect.height / 2;
+
+    particle.glyph.style.transform = `translate3d(${screenX}px, ${screenY}px, 0) translate(-50%, -50%) rotate(${rotation}deg)`;
+    particle.glyph.style.opacity = String(fadeOpacity);
+
+    // The screen compositor is always above inactive keys. To preserve the
+    // illusion that the burst comes from behind the white target, hide a glyph
+    // whenever its rendered bounds overlap the current active key.
+    if (activeRect) {
+      const glyphRect = particle.glyph.getBoundingClientRect();
+      if (rectsOverlap(glyphRect, activeRect)) {
+        particle.glyph.style.opacity = "0";
+      }
+    }
+  }
+
+  if (activeParticles.length > 0) {
+    particleFrameId = window.requestAnimationFrame(updateParticles);
+  }
+}
+
+function ensureParticleLoop() {
+  if (particleFrameId || activeParticles.length === 0) return;
+  particleFrameId = window.requestAnimationFrame(updateParticles);
+}
+
 function burstConfetti(key) {
+  if (!CONFIG.confettiEnabled) return;
+
   const count = Math.max(0, Math.floor(CONFIG.confettiCount));
   if (count === 0) return;
 
@@ -245,9 +645,8 @@ function burstConfetti(key) {
   const floatDistance = Math.max(0, CONFIG.confettiFloatDistance);
   const shootDurationMs = Math.max(0, CONFIG.confettiShootDuration) * 1000;
   const floatDurationMs = Math.max(0, CONFIG.confettiFloatDuration) * 1000;
-  const totalDurationMs = Math.max(1, shootDurationMs + floatDurationMs);
-  const shootOffset = clamp(shootDurationMs / totalDurationMs, 0, 1);
   const sourceDepth = Math.max(0, CONFIG.keyPopDepth);
+  const startTime = performance.now();
 
   for (let i = 0; i < count; i += 1) {
     const side = i % 2 === 0 ? -1 : 1;
@@ -259,50 +658,43 @@ function burstConfetti(key) {
     const rotation = (Math.random() - 0.5) * 120;
     const floatRotation = side * (20 + Math.random() * 35);
 
-    const particle = document.createElement("span");
-    particle.className = "confetti-particle";
-    particle.textContent = randomFrom(CONFIG.confettiSymbols);
-    particle.style.color = randomFrom(CONFIG.confettiColors);
-    particle.style.fontSize = `${Math.max(1, CONFIG.confettiFontSize)}px`;
-    slot.appendChild(particle);
+    const anchor = document.createElement("span");
+    anchor.className = "confetti-world-anchor";
+    slot.appendChild(anchor);
 
-    const animation = particle.animate(
-      [
-        {
-          transform: `translate3d(-50%, -50%, ${sourceDepth}px) rotate(0deg)`,
-          opacity: 1,
-          offset: 0,
-          easing: "cubic-bezier(0.16, 1, 0.3, 1)"
-        },
-        {
-          transform: `translate3d(calc(-50% + ${burstX}px), calc(-50% + ${burstY}px), ${sourceDepth}px) rotate(${rotation}deg)`,
-          opacity: 1,
-          offset: shootOffset,
-          easing: "ease-out"
-        },
-        {
-          transform: `translate3d(calc(-50% + ${burstX + floatX}px), calc(-50% + ${burstY + floatY}px), ${sourceDepth}px) rotate(${rotation + floatRotation}deg)`,
-          opacity: 0,
-          offset: 1
-        }
-      ],
-      {
-        duration: totalDurationMs,
-        fill: "forwards"
-      }
-    );
+    const glyph = document.createElement("span");
+    glyph.className = "confetti-screen-particle";
+    glyph.textContent = randomFrom(CONFIG.confettiSymbols);
+    glyph.style.color = randomFrom(CONFIG.confettiColors);
+    glyph.style.fontSize = `${Math.max(1, CONFIG.confettiFontSize)}px`;
+    confettiScreen.appendChild(glyph);
 
-    const cleanup = () => particle.remove();
-    animation.addEventListener("finish", cleanup, { once: true });
-    animation.addEventListener("cancel", cleanup, { once: true });
+    activeParticles.push({
+      anchor,
+      glyph,
+      startTime,
+      shootDurationMs,
+      floatDurationMs,
+      sourceDepth,
+      burstX,
+      burstY,
+      floatX,
+      floatY,
+      rotation,
+      floatRotation
+    });
   }
+
+  ensureParticleLoop();
 }
 
 // Camera look: rotate ONE world around the viewer position.
-// The keyboard, active-key overlay, confetti overlay, and debug grid all inherit
+// The keyboard, active-key overlay, confetti overlay, and enclosure all inherit
 // this exact transform instead of each calculating their own camera perspective.
 function applyView() {
-  world.style.transform = `rotateX(${-cameraPitch}deg) rotateY(${cameraYaw}deg)`;
+  const transform = `rotateX(${-cameraPitch}deg) rotateY(${cameraYaw}deg)`;
+  world.style.transform = transform;
+  environmentWorld.style.transform = transform;
 }
 
 function copyWarpToOverlays(letter, z, pitch, yaw) {
@@ -317,6 +709,10 @@ function copyWarpToOverlays(letter, z, pitch, yaw) {
 }
 
 function warpKeys() {
+  // Measure only the base keyboard curve. Active/preview pop displacement is
+  // removed temporarily so it can never feed back into curvature calculation.
+  clearKeyPopOffsets();
+
   // Temporarily measure with the world unrotated so the keyboard curve never
   // changes merely because the player is looking around.
   const previousTransform = world.style.transform;
@@ -342,6 +738,16 @@ function warpKeys() {
     const xDepth = Math.pow(Math.abs(nx), CONFIG.curvePower) * CONFIG.horizontalDepth;
     const yDepth = Math.pow(Math.abs(ny), CONFIG.curvePower) * CONFIG.verticalDepth;
     const z = xDepth + yDepth;
+    const normal = localNormalFromWarp(keyPitch, keyYaw);
+
+    keyGeometryByLetter.set(key.dataset.key, {
+      warpZ: z,
+      pitch: keyPitch,
+      yaw: keyYaw,
+      normalX: normal.x,
+      normalY: normal.y,
+      normalZ: normal.z
+    });
 
     key.style.setProperty("--warp-z", `${z}px`);
     key.style.setProperty("--warp-pitch", `${keyPitch}deg`);
@@ -351,6 +757,10 @@ function warpKeys() {
   });
 
   world.style.transform = previousTransform;
+
+  // Restore the current active/preview states using the freshly calculated
+  // local normals.
+  updateKeyDimming();
 }
 
 function applyConfig() {
@@ -361,22 +771,27 @@ function applyConfig() {
     String(clamp(CONFIG.followingLetterOpacity, 0, 1))
   );
   document.documentElement.style.setProperty(
-    "--key-pop-depth",
-    `${Math.max(0, CONFIG.keyPopDepth)}px`
-  );
-  document.documentElement.style.setProperty(
-    "--following-pop-depth",
-    `${Math.max(0, CONFIG.keyPopDepth) * clamp(CONFIG.followingPopRatio, 0, 1)}px`
-  );
-  document.documentElement.style.setProperty(
     "--key-pop-duration",
     `${Math.max(0, CONFIG.keyPopDuration)}s`
   );
 
-  document.documentElement.style.setProperty("--debug-grid-opacity", String(clamp(CONFIG.debugGridOpacity, 0, 1)));
-  document.documentElement.style.setProperty("--debug-grid-axis-opacity", String(clamp(CONFIG.debugGridAxisOpacity, 0, 1)));
-  debugGrid.classList.toggle("is-hidden", !CONFIG.debugGridEnabled);
-  buildDebugGrid();
+  document.documentElement.style.setProperty(
+    "--environment-opacity",
+    String(clamp(CONFIG.environmentOpacity, 0, 1))
+  );
+  document.documentElement.style.setProperty(
+    "--environment-major-opacity",
+    String(clamp(CONFIG.environmentMajorOpacity, 0, 1))
+  );
+  document.documentElement.style.setProperty(
+    "--environment-line-thickness",
+    `${Math.max(0.25, Number(CONFIG.environmentLineThickness) || 1)}px`
+  );
+  document.documentElement.style.setProperty(
+    "--environment-box-grid-size",
+    `${positiveNumber(CONFIG.environmentBoxGridSize, 160, 16)}px`
+  );
+  buildEnvironment();
 
   warpKeys();
   applyView();
@@ -430,8 +845,11 @@ document.addEventListener("mousedown", (event) => {
   fireAtCrosshair();
 });
 
+let resizeFrameId = 0;
+
 window.addEventListener("resize", () => {
-  window.requestAnimationFrame(() => {
+  window.cancelAnimationFrame(resizeFrameId);
+  resizeFrameId = window.requestAnimationFrame(() => {
     warpKeys();
     applyView();
   });

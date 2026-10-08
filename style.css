@@ -4,12 +4,12 @@
   --perspective: 600px;
   --camera-z: 600px;
   --following-letter-opacity: 0.45;
-  --key-pop-depth: 28px;
-  --following-pop-depth: 14px;
   --key-pop-duration: 0.25s;
 
-  --debug-grid-opacity: 0.14;
-  --debug-grid-axis-opacity: 0.42;
+  --environment-opacity: 0.1;
+  --environment-major-opacity: 0.4;
+  --environment-line-thickness: 2px;
+  --environment-box-grid-size: 160px;
 }
 
 * {
@@ -36,6 +36,7 @@ button {
 }
 
 .scene {
+  position: relative;
   width: 100vw;
   height: 100vh;
   display: flex;
@@ -58,6 +59,21 @@ button {
   width: min(820px, 100%);
   transform-style: preserve-3d;
   transform-origin: 50% 50% var(--camera-z);
+  will-change: transform;
+}
+
+.environment-world {
+  position: absolute;
+  z-index: 0;
+  left: 18px;
+  right: 18px;
+  top: 50%;
+  height: 0;
+  max-width: 820px;
+  margin-inline: auto;
+  pointer-events: none;
+  transform-style: preserve-3d;
+  transform-origin: 50% 0 var(--camera-z);
   will-change: transform;
 }
 
@@ -91,8 +107,7 @@ button {
 
 /*
   Three visual keyboard layers live inside the SAME world/camera transform.
-  They are flattened individually so their z-index order is deterministic:
-    base keyboard < confetti < white active target.
+  Every layer keeps preserve-3d so the accepted key curvature remains intact.
 */
 .keyboard-stack {
   position: relative;
@@ -165,8 +180,10 @@ button {
   --warp-z: 0px;
   --warp-pitch: 0deg;
   --warp-yaw: 0deg;
+  --pop-x: 0px;
+  --pop-y: 0px;
   --pop-z: 0px;
-  transform: translateZ(calc(var(--warp-z) + var(--pop-z))) rotateX(var(--warp-pitch)) rotateY(var(--warp-yaw));
+  transform: translate3d(var(--pop-x), var(--pop-y), calc(var(--warp-z) + var(--pop-z))) rotateX(var(--warp-pitch)) rotateY(var(--warp-yaw));
   transition: transform var(--key-pop-duration) ease-out;
   will-change: transform;
   position: relative;
@@ -208,20 +225,12 @@ button {
   color: #555;
 }
 
-.key.following-letter {
-  --pop-z: var(--following-pop-depth);
-}
-
 .key.following-letter::before {
   background: rgba(255, 255, 255, var(--following-letter-opacity));
 }
 
 .key.following-letter::after {
   color: #000;
-}
-
-.key.next-letter {
-  --pop-z: var(--key-pop-depth);
 }
 
 .key.next-letter::before {
@@ -267,23 +276,44 @@ button {
   pointer-events: none;
 }
 
-.confetti-particle {
+.confetti-world-anchor {
   position: absolute;
   left: 50%;
   top: 50%;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.confetti-screen-layer {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 5000;
+}
+
+.confetti-screen-particle {
+  position: fixed;
+  left: 0;
+  top: 0;
   pointer-events: none;
   user-select: none;
   font-family: Consolas, "Courier New", monospace;
   font-weight: 700;
   line-height: 1;
   white-space: nowrap;
+  transform-origin: 50% 50%;
   will-change: transform, opacity;
 }
 
 /* -------------------------
-   True 3D diagnostic lattice
+   Lightweight 3D enclosure
    ------------------------- */
-.debug-grid-stage {
+.environment-stage {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -294,26 +324,73 @@ button {
   transform-style: preserve-3d;
 }
 
-.debug-grid-line {
+.environment-stage.is-hidden {
+  display: none;
+}
+
+.environment-box-face {
   position: absolute;
   left: 0;
   top: 0;
-  height: 1px;
   margin: 0;
   padding: 0;
   border: 0;
-  background: rgba(255, 255, 255, var(--debug-grid-opacity));
-  transform-origin: 0 0;
+  background: transparent;
+  transform-origin: 50% 50%;
+  transform-style: preserve-3d;
   backface-visibility: visible;
+}
+
+.environment-box-grid-line {
+  position: absolute;
+  display: block;
+  background: rgba(255, 255, 255, var(--environment-opacity));
   pointer-events: none;
 }
 
-.debug-grid-line.axis {
-  background: rgba(255, 255, 255, var(--debug-grid-axis-opacity));
+.environment-box-grid-line--vertical {
+  top: 0;
+  bottom: 0;
+  width: var(--environment-line-thickness);
+  margin-left: calc(var(--environment-line-thickness) / -2);
 }
 
-.debug-grid-stage.is-hidden {
-  display: none;
+.environment-box-grid-line--horizontal {
+  left: 0;
+  right: 0;
+  height: var(--environment-line-thickness);
+  margin-top: calc(var(--environment-line-thickness) / -2);
+}
+
+.environment-box-edge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: var(--environment-line-thickness);
+  margin-top: calc(var(--environment-line-thickness) / -2);
+  background: rgba(255, 255, 255, var(--environment-opacity));
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  transform-style: preserve-3d;
+  backface-visibility: visible;
+}
+
+.environment-sphere-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  margin: 0;
+  padding: 0;
+  border: var(--environment-line-thickness) solid rgba(255, 255, 255, var(--environment-opacity));
+  border-radius: 50%;
+  background: transparent;
+  transform-origin: 50% 50%;
+  transform-style: preserve-3d;
+  backface-visibility: visible;
+}
+
+.environment-sphere-ring--major {
+  border-color: rgba(255, 255, 255, var(--environment-major-opacity));
 }
 
 .crosshair {
@@ -334,6 +411,11 @@ button {
 @media (max-width: 720px) {
   .scene {
     padding: 8px;
+  }
+
+  .environment-world {
+    left: 8px;
+    right: 8px;
   }
 
   .typer-container {
