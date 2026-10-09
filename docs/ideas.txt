@@ -1,4 +1,4 @@
 This is where I'll write any and all ideas down, but there's no guarantee that they'll all be fulfilled. Some might not be good after a second look:
 
 
-- make it so each word plays a melody
+- keep track of all the hits, and all the misses, and display them as a graph. Seeing the shape of the graph change as accuracy improves might look really cool. Dont punish or anything, just keep track of those things.

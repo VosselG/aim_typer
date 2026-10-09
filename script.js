@@ -7,8 +7,8 @@ const CONFIG = {
   mouseSensitivity: 0.10,   // degrees per mouse movement unit.
   maxYaw: 64,                // max camera look left/right in degrees.
   maxPitch: 32,              // max camera look up/down in degrees.
-  aimLerpEnabled: false,     // true/false. Smoothly ease the camera toward mouse input.
-  aimLerpStrength: 0.12,     // 0-1. Fraction of remaining aim distance closed per 60 Hz frame.
+  aimLerpEnabled: true,     // true/false. Smoothly ease the camera toward mouse input.
+  aimLerpStrength: 0.075,     // 0-1. Fraction of remaining aim distance closed per 60 Hz frame.
 
   horizontalWarp: 25,        // degrees. Outer keys rotate inward toward the viewer.
   verticalWarp: 5,           // degrees. Top/bottom rows rotate inward toward the viewer.
