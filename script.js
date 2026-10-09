@@ -22,7 +22,7 @@ const CONFIG = {
   keyPopDuration: 0.25,      // seconds. Ease-out duration for popping out and returning.
 
   // Key state colors. All gameplay stages are explicit hex values.
-  inactiveKeyColor: "#0d0d0d", // ~10% brightness.
+  inactiveKeyColor: "#0d0d0d", // darker inactive base.
   futureKeyColor: "#404040",   // ~25% brightness for ONLY the immediately following letter.
   targetKeyColor: "#999999",   // ~60% brightness for the immediate next target.
   hoverKeyColor: "#ffffff",    // 100% brightness when the crosshair is on the target.
@@ -40,9 +40,11 @@ const CONFIG = {
   straightLineBrokenColor: "#555555",
   straightLineThickness: 2,       // px.
   straightLineOpacity: 1.0,       // 0-1.
-  straightLineBreakAngle: 8,      // degrees from the initial rendered movement direction.
+  straightLineBreakAngle: 15,     // degrees from the initial rendered movement direction.
   straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
-  straightLinePointsPerDegree: 5,
+  straightLineBankMaxSpeed: 8,    // deg/s. Must be at or below this rendered speed when clicking to bank.
+  straightLineArmSkipSamples: 1,  // meaningful rendered samples ignored after fresh raw input arms a new attempt.
+  straightLinePointsPerDegree: 1,
   straightLineFadeDuration: 0.15, // seconds.
   straightLineDepth: 0,           // px offset from the default camera-radius anchor.
 
@@ -158,6 +160,12 @@ let lineOriginYaw = 0;
 let lineOriginPitch = 0;
 let previousRenderedYaw = cameraYaw;
 let previousRenderedPitch = cameraPitch;
+let previousRenderedSampleTime = performance.now();
+let renderedAimSpeed = 0;
+let renderedAimSpeedSettleTimer = 0;
+let lineArmSkipSamplesRemaining = 0;
+let lineArmRawDirX = 0;
+let lineArmRawDirY = 0;
 let lineFadeTimer = 0;
 let hoveredTargetLetter = null;
 let hoverFrameId = 0;
@@ -699,9 +707,33 @@ function updateStraightLineVisual() {
   straightLineVisual.style.opacity = String(clamp(CONFIG.straightLineOpacity, 0, 1));
 }
 
-function syncRenderedAimSample() {
+function clearRenderedAimSpeedSettleTimer() {
+  if (!renderedAimSpeedSettleTimer) return;
+  window.clearTimeout(renderedAimSpeedSettleTimer);
+  renderedAimSpeedSettleTimer = 0;
+}
+
+function scheduleRenderedAimSpeedSettle() {
+  clearRenderedAimSpeedSettleTimer();
+  renderedAimSpeedSettleTimer = window.setTimeout(() => {
+    renderedAimSpeed = 0;
+    renderedAimSpeedSettleTimer = 0;
+  }, 34);
+}
+
+function syncRenderedAimSample(resetSpeed = true) {
   previousRenderedYaw = cameraYaw;
   previousRenderedPitch = cameraPitch;
+  previousRenderedSampleTime = performance.now();
+
+  if (resetSpeed) {
+    clearRenderedAimSpeedSettleTimer();
+    renderedAimSpeed = 0;
+  }
+}
+
+function getRenderedAimSpeedForBank() {
+  return Math.max(0, Number(renderedAimSpeed) || 0);
 }
 
 function beginStraightLineOpportunity() {
@@ -711,6 +743,9 @@ function beginStraightLineOpportunity() {
   lineReferenceDirY = 0;
   lineTracking = false;
   lineBroken = false;
+  lineArmSkipSamplesRemaining = 0;
+  lineArmRawDirX = 0;
+  lineArmRawDirY = 0;
 
   if (!CONFIG.straightLineEnabled) {
     lineEligible = false;
@@ -719,21 +754,45 @@ function beginStraightLineOpportunity() {
     return;
   }
 
+  // Every target begins by waiting for NEW physical mouse input. Rendered
+  // motion left over from the previous lerped flick is deliberately ignored.
   lineEligible = true;
   lineAwaitingFreshInput = true;
   lineOriginYaw = cameraYaw;
   lineOriginPitch = cameraPitch;
   setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
+  hideStraightLineVisual(true);
   syncRenderedAimSample();
 }
 
-function armStraightLineFromFreshInput() {
-  if (!CONFIG.straightLineEnabled || !lineEligible || lineBroken || !lineAwaitingFreshInput) return;
+function armStraightLineFromFreshInput(event) {
+  if (!CONFIG.straightLineEnabled || !lineEligible || lineBroken || lineTracking) return;
+
+  const rawX = Number(event?.movementX) || 0;
+  const rawY = Number(event?.movementY) || 0;
+  if (rawX === 0 && rawY === 0) return;
+
+  const rawMagnitude = Math.hypot(rawX, rawY);
+  lineArmRawDirX = rawX / rawMagnitude;
+  lineArmRawDirY = rawY / rawMagnitude;
+
+  // Once armed but before rendered tracking actually starts, keep the intended
+  // direction synced to the player's latest physical movement. This avoids a
+  // stale arm direction if the first input hit a camera clamp or was still part
+  // of the previous motion. Do not restart the sample-skip counter.
+  if (!lineAwaitingFreshInput) return;
+
   hideStraightLineVisual(true);
   lineAwaitingFreshInput = false;
+  lineArmSkipSamplesRemaining = CONFIG.aimLerpEnabled
+    ? boundedInteger(CONFIG.straightLineArmSkipSamples, 1, 0, 30)
+    : 0;
   lineOriginYaw = cameraYaw;
   lineOriginPitch = cameraPitch;
   setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
+
+  // Establish a fresh rendered baseline at the instant new physical intent is
+  // detected. The configured sample skip absorbs any remaining lerp tail.
   syncRenderedAimSample();
 }
 
@@ -743,6 +802,9 @@ function invalidateStraightLineAttempt(showBroken = true) {
   lineTracking = false;
   lineBroken = true;
   lineAwaitingFreshInput = false;
+  lineArmSkipSamplesRemaining = 0;
+  lineArmRawDirX = 0;
+  lineArmRawDirY = 0;
   currentLinePoints = 0;
 
   if (hadVisibleLine) {
@@ -754,23 +816,65 @@ function invalidateStraightLineAttempt(showBroken = true) {
   syncRenderedAimSample();
 }
 
-function sampleRenderedAim() {
+function sampleRenderedAim(timestamp = performance.now()) {
+  const now = Number.isFinite(timestamp) ? timestamp : performance.now();
   const deltaYaw = cameraYaw - previousRenderedYaw;
   const deltaPitch = cameraPitch - previousRenderedPitch;
+  const deltaMs = Math.max(0, now - previousRenderedSampleTime);
+
   previousRenderedYaw = cameraYaw;
   previousRenderedPitch = cameraPitch;
-
-  if (!CONFIG.straightLineEnabled || !lineEligible || lineBroken || lineAwaitingFreshInput) return;
+  previousRenderedSampleTime = now;
 
   const magnitude = Math.hypot(deltaYaw, deltaPitch);
+  if (deltaMs > 0.001) {
+    renderedAimSpeed = magnitude / (deltaMs / 1000);
+    if (magnitude > 0) scheduleRenderedAimSpeedSettle();
+  } else if (magnitude === 0) {
+    clearRenderedAimSpeedSettleTimer();
+    renderedAimSpeed = 0;
+  }
+
   const minStep = Math.max(0, Number(CONFIG.straightLineMinStep) || 0);
+
+  // Speed is always sampled, but old post-click lerp motion cannot create or
+  // modify the next scoring line until fresh physical mouse input arms it.
+  if (!CONFIG.straightLineEnabled || !lineEligible || lineBroken || lineAwaitingFreshInput) return;
   if (magnitude < minStep) return;
+
+  if (lineArmSkipSamplesRemaining > 0) {
+    lineArmSkipSamplesRemaining -= 1;
+    // Move the visual/score origin forward with the skipped contaminated tail
+    // so the eventual line begins exactly where valid new rendered motion does.
+    lineOriginYaw = cameraYaw;
+    lineOriginPitch = cameraPitch;
+    setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
+    currentLineDistance = 0;
+    currentLinePoints = 0;
+    return;
+  }
 
   const dirX = deltaYaw / magnitude;
   const dirY = deltaPitch / magnitude;
 
   if (!lineTracking) {
+    // If a new flick begins before the previous lerp tail fully settles, wait
+    // until the rendered motion broadly agrees with the new physical input.
+    // This prevents the old tail from becoming the new line's reference.
+    const hasArmDirection = lineArmRawDirX !== 0 || lineArmRawDirY !== 0;
+    if (hasArmDirection) {
+      const armDot = lineArmRawDirX * dirX + lineArmRawDirY * dirY;
+      if (armDot < 0.5) {
+        lineOriginYaw = cameraYaw;
+        lineOriginPitch = cameraPitch;
+        setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
+        return;
+      }
+    }
+
     lineTracking = true;
+    lineArmRawDirX = 0;
+    lineArmRawDirY = 0;
     lineReferenceDirX = dirX;
     lineReferenceDirY = dirY;
     currentLineDistance = magnitude;
@@ -799,16 +903,22 @@ function sampleRenderedAim() {
 
 function bankStraightLineAttempt() {
   let banked = 0;
-
-  if (
+  const bankSpeed = getRenderedAimSpeedForBank();
+  const maxBankSpeed = Math.max(0, Number(CONFIG.straightLineBankMaxSpeed) || 0);
+  const speedIsBankable = bankSpeed <= maxBankSpeed;
+  const hasValidLine =
     CONFIG.straightLineEnabled &&
     lineEligible &&
     lineTracking &&
-    !lineBroken
-  ) {
+    !lineBroken;
+
+  if (hasValidLine && speedIsBankable) {
     banked = Math.max(0, currentLinePoints);
     bankedScore += banked;
     updateScoreDisplay();
+    hideStraightLineVisual(false, false);
+  } else if (hasValidLine) {
+    // A fast click still succeeds as gameplay, but this line banks zero.
     hideStraightLineVisual(false, false);
   } else {
     hideStraightLineVisual(true);
@@ -818,6 +928,9 @@ function bankStraightLineAttempt() {
   lineTracking = false;
   lineBroken = false;
   lineAwaitingFreshInput = false;
+  lineArmSkipSamplesRemaining = 0;
+  lineArmRawDirX = 0;
+  lineArmRawDirY = 0;
   currentLineDistance = 0;
   currentLinePoints = 0;
   syncRenderedAimSample();
@@ -1102,13 +1215,13 @@ function updateAimLerp(timestamp) {
     cameraYaw = targetCameraYaw;
     cameraPitch = targetCameraPitch;
     applyView();
-    sampleRenderedAim();
+    sampleRenderedAim(timestamp);
     lastAimLerpTime = 0;
     return;
   }
 
   applyView();
-  sampleRenderedAim();
+  sampleRenderedAim(timestamp);
   aimLerpFrameId = window.requestAnimationFrame(updateAimLerp);
 }
 
@@ -1121,17 +1234,21 @@ function ensureAimLerpLoop() {
 function setAimTyperAimLerp(enabled) {
   const nextEnabled = Boolean(enabled);
   const changed = CONFIG.aimLerpEnabled !== nextEnabled;
-
-  if (changed && (lineEligible || lineTracking)) {
-    invalidateStraightLineAttempt(false);
-  }
+  const hadActiveLineOpportunity = lineEligible || lineTracking;
 
   CONFIG.aimLerpEnabled = nextEnabled;
 
   // Toggling either direction preserves the camera's current visible angle.
   targetCameraYaw = cameraYaw;
   targetCameraPitch = cameraPitch;
-  syncRenderedAimSample();
+
+  if (changed && hadActiveLineOpportunity) {
+    // A mode change invalidates the current unbanked motion, but the current
+    // target may start a fresh attempt after NEW physical mouse input.
+    beginStraightLineOpportunity();
+  } else {
+    syncRenderedAimSample();
+  }
 
   if (nextEnabled) {
     ensureAimLerpLoop();
@@ -1221,7 +1338,7 @@ function applyConfig() {
   root.style.setProperty("--font-family", cssFontFamily(CONFIG.fontFamily));
   root.style.setProperty("--score-font-family", cssFontFamily(CONFIG.scoreFontFamily));
 
-  root.style.setProperty("--inactive-key-color", validHexColor(CONFIG.inactiveKeyColor, "#1a1a1a"));
+  root.style.setProperty("--inactive-key-color", validHexColor(CONFIG.inactiveKeyColor, "#0d0d0d"));
   root.style.setProperty("--future-key-color", validHexColor(CONFIG.futureKeyColor, "#404040"));
   root.style.setProperty("--target-key-color", validHexColor(CONFIG.targetKeyColor, "#999999"));
   root.style.setProperty("--hover-key-color", validHexColor(CONFIG.hoverKeyColor, "#ffffff"));
@@ -1318,7 +1435,7 @@ document.addEventListener("mousemove", (event) => {
 
   // A new target waits for fresh physical input so residual lerp motion from
   // the previous flick cannot accidentally start the next scoring line.
-  armStraightLineFromFreshInput();
+  armStraightLineFromFreshInput(event);
 
   if (CONFIG.aimLerpEnabled) {
     targetCameraYaw = clamp(
@@ -1374,13 +1491,15 @@ document.addEventListener("pointerlockchange", () => {
   }
 
   if (lineEligible || lineTracking) {
-    invalidateStraightLineAttempt(false);
+    beginStraightLineOpportunity();
+  } else {
+    syncRenderedAimSample();
   }
 });
 
 window.addEventListener("blur", () => {
   if (lineEligible || lineTracking) {
-    invalidateStraightLineAttempt(false);
+    beginStraightLineOpportunity();
   } else {
     syncRenderedAimSample();
   }
@@ -1388,7 +1507,7 @@ window.addEventListener("blur", () => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && (lineEligible || lineTracking)) {
-    invalidateStraightLineAttempt(false);
+    beginStraightLineOpportunity();
   } else if (!document.hidden) {
     syncRenderedAimSample();
   }
