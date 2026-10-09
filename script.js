@@ -7,8 +7,8 @@ const CONFIG = {
   mouseSensitivity: 0.10,   // degrees per mouse movement unit.
   maxYaw: 64,                // max camera look left/right in degrees.
   maxPitch: 32,              // max camera look up/down in degrees.
-  aimLerpEnabled: true,     // true/false. Smoothly ease the camera toward mouse input.
-  aimLerpStrength: 0.075,     // 0-1. Fraction of remaining aim distance closed per 60 Hz frame.
+  aimLerpEnabled: true,      // true/false. Smoothly ease the camera toward mouse input.
+  aimLerpStrength: 0.075,    // 0-1. Fraction of remaining aim distance closed per 60 Hz frame.
 
   horizontalWarp: 25,        // degrees. Outer keys rotate inward toward the viewer.
   verticalWarp: 5,           // degrees. Top/bottom rows rotate inward toward the viewer.
@@ -16,10 +16,48 @@ const CONFIG = {
   verticalDepth: 10,         // px. Top/bottom rows move TOWARD the viewer.
   curvePower: 1.7,           // curvature shape. Higher = flatter center, stronger edges.
 
-  followingLetterOpacity: 0.45, // 0-1. Brightness of the letter after the current target.
-  keyPopDepth: 28,           // px. How far the current target pops toward the viewer.
-  followingPopRatio: 0.5,    // 0-1. How far the following letter sits between base and current target.
+  followingLetterOpacity: 0.45, // legacy tuning value retained for compatibility.
+  keyPopDepth: 28,           // px. How far the current target pops along its own local normal.
+  followingPopRatio: 0.5,    // 0-1. Preview pop distance relative to the current target.
   keyPopDuration: 0.25,      // seconds. Ease-out duration for popping out and returning.
+
+  // Key state colors. All gameplay stages are explicit hex values.
+  inactiveKeyColor: "#0d0d0d", // ~10% brightness.
+  futureKeyColor: "#404040",   // ~25% brightness for ONLY the immediately following letter.
+  targetKeyColor: "#999999",   // ~60% brightness for the immediate next target.
+  hoverKeyColor: "#ffffff",    // 100% brightness when the crosshair is on the target.
+  hitKeyColor: "#0066ff",      // successful/pressed hit flash.
+
+  inactiveKeyTextColor: "#666666",
+  futureKeyTextColor: "#ffffff",
+  targetKeyTextColor: "#ffffff",
+  hoverKeyTextColor: "#000000",
+  hitKeyTextColor: "#ffffff",
+
+  // Straight-line movement / banking.
+  straightLineEnabled: true,
+  straightLineColor: "#ffffff",
+  straightLineBrokenColor: "#555555",
+  straightLineThickness: 2,       // px.
+  straightLineOpacity: 1.0,       // 0-1.
+  straightLineBreakAngle: 8,      // degrees from the initial rendered movement direction.
+  straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
+  straightLinePointsPerDegree: 5,
+  straightLineFadeDuration: 0.15, // seconds.
+  straightLineDepth: 0,           // px offset from the default camera-radius anchor.
+
+  // Banked-point counter below the keyboard.
+  scoreEnabled: true,
+  scoreColor: "#ffffff",
+  scoreFontSize: 32,
+  scoreFontFamily: "JetBrains Mono",
+  scoreOffsetX: 0,
+  scoreOffsetY: 90,
+  scoreOffsetZ: 0,
+  scoreRounding: 0,
+
+  // Global project font. Google Fonts is loaded in index.html; monospace is the fallback.
+  fontFamily: "JetBrains Mono",
 
   confettiEnabled: false,     // true/false. Enable or disable the symbol burst.
   confettiCount: 3,          // symbols released per click.
@@ -37,19 +75,18 @@ const CONFIG = {
   environmentCenterY: 0,          // px. Enclosure center in world space.
   environmentCenterZ: 0,          // px. Enclosure center in world space.
   environmentOpacity: 0.1,       // 0-1. Surface-grid / normal ring visibility.
-  environmentMajorOpacity: 0.4,  // 0-1. Box borders / major sphere rings.
+  environmentMajorOpacity: 0.4,  // 0-1. Major sphere rings.
   environmentLineThickness: 2,    // px.
 
   environmentBoxWidth: 2400,      // px. Full enclosing box width.
   environmentBoxHeight: 1600,     // px. Full enclosing box height.
   environmentBoxDepth: 2400,      // px. Full enclosing box depth.
-  environmentBoxGridSize: 160,    // px. Preferred square-cell size; snaps to a shared divisor so every wall ends on full cells.
+  environmentBoxGridSize: 160,    // px. Preferred square-cell size; snaps to a shared divisor.
 
   environmentSphereRadius: 1400,  // px. Full shell radius around the play space.
   environmentSphereLongitudes: 12,
   environmentSphereLatitudes: 7,
 
-  keyHitColor: "#ff0000",   // hex. Background color used for every key hit flash.
   keyFlashMs: 90,            // ms. Hit-flash duration.
   nextWordDelayMs: 180       // delay before the next word.
 };
@@ -85,8 +122,12 @@ const confettiKeyboard = document.getElementById("confettiKeyboard");
 const activeKeyboard = document.getElementById("activeKeyboard");
 const environment = document.getElementById("environment");
 const confettiScreen = document.getElementById("confettiScreen");
+const scoreEl = document.getElementById("score");
+const straightLineStartAnchor = document.getElementById("straightLineStartAnchor");
+const straightLineVisual = document.getElementById("straightLineVisual");
 
 const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
+const keyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
 
 // Duplicate only the keyboard geometry. All three layers sit inside ONE world,
 // so camera perspective is calculated once and remains identical for all of them.
@@ -102,6 +143,26 @@ const activeKeyByLetter = new Map(activeKeys.map((key) => [key.dataset.key, key]
 // rotations that make the curved key face the player, so the key extrudes
 // along its own outward normal instead of one shared world-Z direction.
 const keyGeometryByLetter = new Map();
+
+// Straight-line banking evaluates rendered camera movement (post-lerp).
+let bankedScore = 0;
+let lineEligible = false;
+let lineTracking = false;
+let lineBroken = false;
+let lineAwaitingFreshInput = false;
+let lineReferenceDirX = 0;
+let lineReferenceDirY = 0;
+let currentLineDistance = 0;
+let currentLinePoints = 0;
+let lineOriginYaw = 0;
+let lineOriginPitch = 0;
+let previousRenderedYaw = cameraYaw;
+let previousRenderedPitch = cameraPitch;
+let lineFadeTimer = 0;
+let hoveredTargetLetter = null;
+let hoverFrameId = 0;
+let hoverForcePending = false;
+let startLineOnNextWord = false;
 
 [...confettiKeys, ...activeKeys].forEach((key) => {
   key.tabIndex = -1;
@@ -468,18 +529,23 @@ function updateKeyDimming() {
     const letter = key.dataset.key;
     const isNext = letter === nextLetter;
     const isFollowing = !isNext && letter === followingLetter;
-
     key.classList.toggle("next-letter", isNext);
     key.classList.toggle("following-letter", isFollowing);
+    key.classList.remove("future-letter");
     key.classList.toggle("dimmed", !isNext && !isFollowing);
+    key.classList.remove("hover-target");
     setKeyPopDistance(key, isNext ? fullPop : (isFollowing ? previewPop : 0));
 
     const activeProxy = activeKeyByLetter.get(letter);
     if (activeProxy) {
       activeProxy.classList.toggle("next-letter", isNext);
+      activeProxy.classList.remove("hover-target");
       setKeyPopDistance(activeProxy, isNext ? fullPop : 0);
     }
   });
+
+  hoveredTargetLetter = null;
+  scheduleTargetHoverUpdate(true);
 }
 
 function renderWord() {
@@ -504,20 +570,28 @@ function nextWord() {
   currentIndex = nextIndex;
   typed = "";
   renderWord();
+
+  if (startLineOnNextWord) {
+    startLineOnNextWord = false;
+    beginStraightLineOpportunity();
+  }
 }
 
 function pressLetter(letter) {
   const word = currentWord();
 
-  if (typed.length >= word.length) return;
-  if (letter !== word[typed.length]) return;
+  if (typed.length >= word.length) return { correct: false, completed: false };
+  if (letter !== word[typed.length]) return { correct: false, completed: false };
 
   typed += letter;
+  const completed = typed === word;
   renderWord();
 
-  if (typed === word) {
+  if (completed) {
     window.setTimeout(nextWord, CONFIG.nextWordDelayMs);
   }
+
+  return { correct: true, completed };
 }
 
 const keyFlashTimers = new Map();
@@ -544,6 +618,260 @@ function flashKey(key) {
   }, Math.max(0, Number(CONFIG.keyFlashMs) || 0));
 
   keyFlashTimers.set(letter, timer);
+}
+
+function cssFontFamily(name) {
+  const cleaned = String(name || "").trim().replace(/["\\]/g, "");
+  if (!cleaned) return 'Consolas, "Courier New", monospace';
+  return `"${cleaned}", Consolas, "Courier New", monospace`;
+}
+
+function formatScore(value) {
+  const decimals = boundedInteger(CONFIG.scoreRounding, 0, 0, 4);
+  return Math.max(0, Number(value) || 0).toFixed(decimals);
+}
+
+function updateScoreDisplay() {
+  scoreEl.textContent = formatScore(bankedScore);
+  scoreEl.classList.toggle("is-hidden", !CONFIG.scoreEnabled);
+}
+
+function clearLineFadeTimer() {
+  if (!lineFadeTimer) return;
+  window.clearTimeout(lineFadeTimer);
+  lineFadeTimer = 0;
+}
+
+function hideStraightLineVisual(immediate = false, broken = false) {
+  clearLineFadeTimer();
+  straightLineVisual.classList.toggle("is-broken", broken);
+
+  if (immediate || Number(CONFIG.straightLineFadeDuration) <= 0) {
+    straightLineVisual.style.opacity = "0";
+    straightLineVisual.style.width = "0px";
+    straightLineVisual.classList.remove("is-broken");
+    return;
+  }
+
+  straightLineVisual.style.opacity = "0";
+  lineFadeTimer = window.setTimeout(() => {
+    straightLineVisual.style.width = "0px";
+    straightLineVisual.classList.remove("is-broken");
+    lineFadeTimer = 0;
+  }, Math.max(0, Number(CONFIG.straightLineFadeDuration) || 0) * 1000);
+}
+
+function setLineAnchorForOrientation(yawDegrees, pitchDegrees) {
+  const radius = Math.max(1, Number(CONFIG.perspective) + (Number(CONFIG.straightLineDepth) || 0));
+  const yaw = degreesToRadians(yawDegrees);
+  const pitch = degreesToRadians(pitchDegrees);
+  const cosPitch = Math.cos(pitch);
+
+  // world transform = rotateX(-pitch) rotateY(yaw), around z=perspective.
+  // This is the inverse-rotated center ray, so the anchor sits exactly under
+  // the crosshair at the line's start orientation and then drifts in world
+  // space as the player looks away from it.
+  const x = radius * cosPitch * Math.sin(yaw);
+  const y = radius * Math.sin(pitch);
+  const z = Number(CONFIG.perspective) - radius * cosPitch * Math.cos(yaw);
+
+  straightLineStartAnchor.style.transform =
+    `translate3d(calc(-50% + ${x}px), calc(-50% + ${y}px), ${z}px)`;
+}
+
+function updateStraightLineVisual() {
+  if (!CONFIG.straightLineEnabled || !lineTracking || lineBroken) return;
+
+  const rect = straightLineStartAnchor.getBoundingClientRect();
+  const startX = rect.left + rect.width / 2;
+  const startY = rect.top + rect.height / 2;
+  const endX = window.innerWidth / 2;
+  const endY = window.innerHeight / 2;
+  const dx = endX - startX;
+  const dy = endY - startY;
+  const length = Math.hypot(dx, dy);
+  const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+
+  clearLineFadeTimer();
+  straightLineVisual.classList.remove("is-broken");
+  straightLineVisual.style.width = `${length}px`;
+  straightLineVisual.style.transform = `translate3d(${startX}px, ${startY}px, 0) rotate(${angle}deg)`;
+  straightLineVisual.style.opacity = String(clamp(CONFIG.straightLineOpacity, 0, 1));
+}
+
+function syncRenderedAimSample() {
+  previousRenderedYaw = cameraYaw;
+  previousRenderedPitch = cameraPitch;
+}
+
+function beginStraightLineOpportunity() {
+  currentLineDistance = 0;
+  currentLinePoints = 0;
+  lineReferenceDirX = 0;
+  lineReferenceDirY = 0;
+  lineTracking = false;
+  lineBroken = false;
+
+  if (!CONFIG.straightLineEnabled) {
+    lineEligible = false;
+    lineAwaitingFreshInput = false;
+    syncRenderedAimSample();
+    return;
+  }
+
+  lineEligible = true;
+  lineAwaitingFreshInput = true;
+  lineOriginYaw = cameraYaw;
+  lineOriginPitch = cameraPitch;
+  setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
+  syncRenderedAimSample();
+}
+
+function armStraightLineFromFreshInput() {
+  if (!CONFIG.straightLineEnabled || !lineEligible || lineBroken || !lineAwaitingFreshInput) return;
+  hideStraightLineVisual(true);
+  lineAwaitingFreshInput = false;
+  lineOriginYaw = cameraYaw;
+  lineOriginPitch = cameraPitch;
+  setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
+  syncRenderedAimSample();
+}
+
+function invalidateStraightLineAttempt(showBroken = true) {
+  const hadVisibleLine = lineTracking;
+  lineEligible = false;
+  lineTracking = false;
+  lineBroken = true;
+  lineAwaitingFreshInput = false;
+  currentLinePoints = 0;
+
+  if (hadVisibleLine) {
+    hideStraightLineVisual(false, showBroken);
+  } else {
+    hideStraightLineVisual(true);
+  }
+
+  syncRenderedAimSample();
+}
+
+function sampleRenderedAim() {
+  const deltaYaw = cameraYaw - previousRenderedYaw;
+  const deltaPitch = cameraPitch - previousRenderedPitch;
+  previousRenderedYaw = cameraYaw;
+  previousRenderedPitch = cameraPitch;
+
+  if (!CONFIG.straightLineEnabled || !lineEligible || lineBroken || lineAwaitingFreshInput) return;
+
+  const magnitude = Math.hypot(deltaYaw, deltaPitch);
+  const minStep = Math.max(0, Number(CONFIG.straightLineMinStep) || 0);
+  if (magnitude < minStep) return;
+
+  const dirX = deltaYaw / magnitude;
+  const dirY = deltaPitch / magnitude;
+
+  if (!lineTracking) {
+    lineTracking = true;
+    lineReferenceDirX = dirX;
+    lineReferenceDirY = dirY;
+    currentLineDistance = magnitude;
+    currentLinePoints = currentLineDistance * Math.max(0, Number(CONFIG.straightLinePointsPerDegree) || 0);
+    updateStraightLineVisual();
+    return;
+  }
+
+  const dot = clamp(
+    lineReferenceDirX * dirX + lineReferenceDirY * dirY,
+    -1,
+    1
+  );
+  const changeAngle = Math.acos(dot) * 180 / Math.PI;
+  const breakAngle = Math.max(0, Number(CONFIG.straightLineBreakAngle) || 0);
+
+  if (changeAngle > breakAngle) {
+    invalidateStraightLineAttempt(true);
+    return;
+  }
+
+  currentLineDistance += magnitude;
+  currentLinePoints = currentLineDistance * Math.max(0, Number(CONFIG.straightLinePointsPerDegree) || 0);
+  updateStraightLineVisual();
+}
+
+function bankStraightLineAttempt() {
+  let banked = 0;
+
+  if (
+    CONFIG.straightLineEnabled &&
+    lineEligible &&
+    lineTracking &&
+    !lineBroken
+  ) {
+    banked = Math.max(0, currentLinePoints);
+    bankedScore += banked;
+    updateScoreDisplay();
+    hideStraightLineVisual(false, false);
+  } else {
+    hideStraightLineVisual(true);
+  }
+
+  lineEligible = false;
+  lineTracking = false;
+  lineBroken = false;
+  lineAwaitingFreshInput = false;
+  currentLineDistance = 0;
+  currentLinePoints = 0;
+  syncRenderedAimSample();
+  return banked;
+}
+
+function setAimTyperStraightLine(enabled) {
+  CONFIG.straightLineEnabled = Boolean(enabled);
+  if (!CONFIG.straightLineEnabled) {
+    invalidateStraightLineAttempt(false);
+  } else {
+    // Enabling mid-target waits for the next correct click, preserving the
+    // one-attempt-per-target rule.
+    lineEligible = false;
+    lineBroken = false;
+    lineAwaitingFreshInput = false;
+    hideStraightLineVisual(true);
+    syncRenderedAimSample();
+  }
+  return CONFIG.straightLineEnabled;
+}
+
+window.setAimTyperStraightLine = setAimTyperStraightLine;
+
+function updateTargetHoverState(force = false) {
+  const targetLetter = currentWord()[typed.length] || null;
+  const aimed = targetLetter ? aimedKey() : null;
+  const nextHovered = aimed && aimed.dataset.key === targetLetter ? targetLetter : null;
+
+  if (!force && nextHovered === hoveredTargetLetter) return;
+
+  if (hoveredTargetLetter) {
+    keyByLetter.get(hoveredTargetLetter)?.classList.remove("hover-target");
+    activeKeyByLetter.get(hoveredTargetLetter)?.classList.remove("hover-target");
+  }
+
+  hoveredTargetLetter = nextHovered;
+
+  if (hoveredTargetLetter) {
+    keyByLetter.get(hoveredTargetLetter)?.classList.add("hover-target");
+    activeKeyByLetter.get(hoveredTargetLetter)?.classList.add("hover-target");
+  }
+}
+
+function scheduleTargetHoverUpdate(force = false) {
+  if (force) hoverForcePending = true;
+  if (hoverFrameId) return;
+
+  hoverFrameId = window.requestAnimationFrame(() => {
+    hoverFrameId = 0;
+    const shouldForce = hoverForcePending;
+    hoverForcePending = false;
+    updateTargetHoverState(shouldForce);
+  });
 }
 
 function randomFrom(items) {
@@ -728,6 +1056,7 @@ function applyView() {
   const transform = `rotateX(${-cameraPitch}deg) rotateY(${cameraYaw}deg)`;
   world.style.transform = transform;
   environmentWorld.style.transform = transform;
+  scheduleTargetHoverUpdate();
 }
 
 // Optional cinematic/smoothed aim. Mouse input updates a target orientation,
@@ -773,11 +1102,13 @@ function updateAimLerp(timestamp) {
     cameraYaw = targetCameraYaw;
     cameraPitch = targetCameraPitch;
     applyView();
+    sampleRenderedAim();
     lastAimLerpTime = 0;
     return;
   }
 
   applyView();
+  sampleRenderedAim();
   aimLerpFrameId = window.requestAnimationFrame(updateAimLerp);
 }
 
@@ -789,12 +1120,18 @@ function ensureAimLerpLoop() {
 
 function setAimTyperAimLerp(enabled) {
   const nextEnabled = Boolean(enabled);
+  const changed = CONFIG.aimLerpEnabled !== nextEnabled;
+
+  if (changed && (lineEligible || lineTracking)) {
+    invalidateStraightLineAttempt(false);
+  }
+
   CONFIG.aimLerpEnabled = nextEnabled;
 
   // Toggling either direction preserves the camera's current visible angle.
-  // This prevents switching the feature from causing an orientation jump.
   targetCameraYaw = cameraYaw;
   targetCameraPitch = cameraPitch;
+  syncRenderedAimSample();
 
   if (nextEnabled) {
     ensureAimLerpLoop();
@@ -875,41 +1212,70 @@ function warpKeys() {
 }
 
 function applyConfig() {
-  document.documentElement.style.setProperty("--perspective", `${CONFIG.perspective}px`);
-  document.documentElement.style.setProperty("--camera-z", `${CONFIG.perspective}px`);
-  document.documentElement.style.setProperty(
-    "--following-letter-opacity",
-    String(clamp(CONFIG.followingLetterOpacity, 0, 1))
+  const root = document.documentElement;
+
+  root.style.setProperty("--perspective", `${CONFIG.perspective}px`);
+  root.style.setProperty("--camera-z", `${CONFIG.perspective}px`);
+  root.style.setProperty("--key-pop-duration", `${Math.max(0, CONFIG.keyPopDuration)}s`);
+
+  root.style.setProperty("--font-family", cssFontFamily(CONFIG.fontFamily));
+  root.style.setProperty("--score-font-family", cssFontFamily(CONFIG.scoreFontFamily));
+
+  root.style.setProperty("--inactive-key-color", validHexColor(CONFIG.inactiveKeyColor, "#1a1a1a"));
+  root.style.setProperty("--future-key-color", validHexColor(CONFIG.futureKeyColor, "#404040"));
+  root.style.setProperty("--target-key-color", validHexColor(CONFIG.targetKeyColor, "#999999"));
+  root.style.setProperty("--hover-key-color", validHexColor(CONFIG.hoverKeyColor, "#ffffff"));
+  root.style.setProperty("--hit-key-color", validHexColor(CONFIG.hitKeyColor, "#0066ff"));
+  root.style.setProperty("--inactive-key-text-color", validHexColor(CONFIG.inactiveKeyTextColor, "#666666"));
+  root.style.setProperty("--future-key-text-color", validHexColor(CONFIG.futureKeyTextColor, "#ffffff"));
+  root.style.setProperty("--target-key-text-color", validHexColor(CONFIG.targetKeyTextColor, "#ffffff"));
+  root.style.setProperty("--hover-key-text-color", validHexColor(CONFIG.hoverKeyTextColor, "#000000"));
+  root.style.setProperty("--hit-key-text-color", validHexColor(CONFIG.hitKeyTextColor, "#ffffff"));
+
+  root.style.setProperty("--straight-line-color", validHexColor(CONFIG.straightLineColor, "#ffffff"));
+  root.style.setProperty("--straight-line-broken-color", validHexColor(CONFIG.straightLineBrokenColor, "#555555"));
+  root.style.setProperty(
+    "--straight-line-thickness",
+    `${Math.max(0.25, Number(CONFIG.straightLineThickness) || 1)}px`
   );
-  document.documentElement.style.setProperty(
-    "--key-pop-duration",
-    `${Math.max(0, CONFIG.keyPopDuration)}s`
+  root.style.setProperty(
+    "--straight-line-opacity",
+    String(clamp(CONFIG.straightLineOpacity, 0, 1))
   );
-  document.documentElement.style.setProperty(
-    "--key-hit-color",
-    validHexColor(CONFIG.keyHitColor)
+  root.style.setProperty(
+    "--straight-line-fade-duration",
+    `${Math.max(0, Number(CONFIG.straightLineFadeDuration) || 0)}s`
   );
 
-  document.documentElement.style.setProperty(
+  root.style.setProperty("--score-color", validHexColor(CONFIG.scoreColor, "#ffffff"));
+  root.style.setProperty("--score-font-size", `${Math.max(1, Number(CONFIG.scoreFontSize) || 32)}px`);
+  root.style.setProperty("--score-offset-x", `${Number(CONFIG.scoreOffsetX) || 0}px`);
+  root.style.setProperty("--score-offset-y", `${Number(CONFIG.scoreOffsetY) || 0}px`);
+  root.style.setProperty("--score-offset-z", `${Number(CONFIG.scoreOffsetZ) || 0}px`);
+
+  root.style.setProperty(
     "--environment-opacity",
     String(clamp(CONFIG.environmentOpacity, 0, 1))
   );
-  document.documentElement.style.setProperty(
+  root.style.setProperty(
     "--environment-major-opacity",
     String(clamp(CONFIG.environmentMajorOpacity, 0, 1))
   );
-  document.documentElement.style.setProperty(
+  root.style.setProperty(
     "--environment-line-thickness",
     `${Math.max(0.25, Number(CONFIG.environmentLineThickness) || 1)}px`
   );
-  document.documentElement.style.setProperty(
+  root.style.setProperty(
     "--environment-box-grid-size",
     `${positiveNumber(CONFIG.environmentBoxGridSize, 160, 16)}px`
   );
-  buildEnvironment();
 
+  buildEnvironment();
+  updateScoreDisplay();
+  hideStraightLineVisual(true);
   warpKeys();
   applyView();
+  syncRenderedAimSample();
 }
 
 function aimedKey() {
@@ -923,16 +1289,36 @@ function fireAtCrosshair() {
   const key = aimedKey();
   if (!key) return;
 
-  const isWhiteTarget = key.classList.contains("next-letter");
-  if (isWhiteTarget) burstConfetti(key);
+  const requiredLetter = currentWord()[typed.length] || null;
+  const isCorrectTarget = key.dataset.key === requiredLetter;
 
+  // Every clicked key flashes the configured hit color. Scoring/word progress
+  // still only respond to the required target.
   flashKey(key);
-  pressLetter(key.dataset.key);
+
+  if (!isCorrectTarget) return;
+
+  burstConfetti(key);
+  bankStraightLineAttempt();
+  const result = pressLetter(key.dataset.key);
+
+  if (!result.correct) return;
+
+  if (result.completed) {
+    // Wait until the next word actually appears before arming the next line.
+    startLineOnNextWord = true;
+  } else {
+    beginStraightLineOpportunity();
+  }
 }
 
 // Mouse-look only. Physical keyboard input is intentionally unused.
 document.addEventListener("mousemove", (event) => {
   if (document.pointerLockElement !== scene) return;
+
+  // A new target waits for fresh physical input so residual lerp motion from
+  // the previous flick cannot accidentally start the next scoring line.
+  armStraightLineFromFreshInput();
 
   if (CONFIG.aimLerpEnabled) {
     targetCameraYaw = clamp(
@@ -966,6 +1352,7 @@ document.addEventListener("mousemove", (event) => {
   targetCameraYaw = cameraYaw;
   targetCameraPitch = cameraPitch;
   applyView();
+  sampleRenderedAim();
 });
 
 document.addEventListener("mousedown", (event) => {
@@ -979,6 +1366,34 @@ document.addEventListener("mousedown", (event) => {
   fireAtCrosshair();
 });
 
+document.addEventListener("pointerlockchange", () => {
+  if (document.pointerLockElement === scene) {
+    syncRenderedAimSample();
+    scheduleTargetHoverUpdate(true);
+    return;
+  }
+
+  if (lineEligible || lineTracking) {
+    invalidateStraightLineAttempt(false);
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (lineEligible || lineTracking) {
+    invalidateStraightLineAttempt(false);
+  } else {
+    syncRenderedAimSample();
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && (lineEligible || lineTracking)) {
+    invalidateStraightLineAttempt(false);
+  } else if (!document.hidden) {
+    syncRenderedAimSample();
+  }
+});
+
 let resizeFrameId = 0;
 
 window.addEventListener("resize", () => {
@@ -986,6 +1401,8 @@ window.addEventListener("resize", () => {
   resizeFrameId = window.requestAnimationFrame(() => {
     warpKeys();
     applyView();
+    updateStraightLineVisual();
+    scheduleTargetHoverUpdate(true);
   });
 });
 

@@ -1,11 +1,35 @@
+
 :root {
   color-scheme: dark;
-  font-family: Consolas, "Courier New", monospace;
+  --font-family: "JetBrains Mono", Consolas, "Courier New", monospace;
+  --score-font-family: "JetBrains Mono", Consolas, "Courier New", monospace;
+  font-family: var(--font-family);
   --perspective: 600px;
   --camera-z: 600px;
-  --following-letter-opacity: 0.45;
   --key-pop-duration: 0.25s;
-  --key-hit-color: #ff0000;
+
+  --inactive-key-color: #1a1a1a;
+  --future-key-color: #404040;
+  --target-key-color: #999999;
+  --hover-key-color: #ffffff;
+  --hit-key-color: #0066ff;
+  --inactive-key-text-color: #666666;
+  --future-key-text-color: #ffffff;
+  --target-key-text-color: #ffffff;
+  --hover-key-text-color: #000000;
+  --hit-key-text-color: #ffffff;
+
+  --straight-line-color: #ffffff;
+  --straight-line-broken-color: #555555;
+  --straight-line-thickness: 2px;
+  --straight-line-opacity: 1;
+  --straight-line-fade-duration: 0.15s;
+
+  --score-color: #ffffff;
+  --score-font-size: 32px;
+  --score-offset-x: 0px;
+  --score-offset-y: 90px;
+  --score-offset-z: 0px;
 
   --environment-opacity: 0.1;
   --environment-major-opacity: 0.4;
@@ -26,6 +50,7 @@ body {
   color: #fff;
   overflow: hidden;
   cursor: none;
+  font-family: var(--font-family);
 }
 
 body {
@@ -52,8 +77,8 @@ button {
 
 /*
   One authoritative 3D world.
-  Camera rotation is applied here once so every visual element shares exactly
-  the same perspective/origin. Do not duplicate this transform across layers.
+  Camera rotation is applied here once so every gameplay element keeps the
+  accepted perspective and curvature.
 */
 .world {
   position: relative;
@@ -106,10 +131,6 @@ button {
   color: #fff;
 }
 
-/*
-  Three visual keyboard layers live inside the SAME world/camera transform.
-  Every layer keeps preserve-3d so the accepted key curvature remains intact.
-*/
 .keyboard-stack {
   position: relative;
   width: 100%;
@@ -200,14 +221,14 @@ button {
 
 .key::before {
   content: "";
-  background: #2a2a2a;
+  background: var(--inactive-key-color);
 }
 
 .key::after {
   content: attr(data-key);
   display: grid;
   place-items: center;
-  color: #fff;
+  color: var(--inactive-key-text-color);
   font-size: 18px;
 }
 
@@ -219,38 +240,49 @@ button {
 }
 
 .key.dimmed::before {
-  background: #0d0d0d;
+  background: var(--inactive-key-color);
 }
 
 .key.dimmed::after {
-  color: #555;
+  color: var(--inactive-key-text-color);
 }
 
+.key.future-letter::before,
 .key.following-letter::before {
-  background: rgba(255, 255, 255, var(--following-letter-opacity));
+  background: var(--future-key-color);
 }
 
+.key.future-letter::after,
 .key.following-letter::after {
-  color: #000;
+  color: var(--future-key-text-color);
 }
 
 .key.next-letter::before {
-  background: #fff;
+  background: var(--target-key-color);
 }
 
 .key.next-letter::after {
-  color: #000;
+  color: var(--target-key-text-color);
 }
 
+.key.next-letter.hover-target::before {
+  background: var(--hover-key-color);
+}
+
+.key.next-letter.hover-target::after {
+  color: var(--hover-key-text-color);
+}
+
+/* Hit flash is the highest-priority key state. */
 .key.active::before {
-  background: var(--key-hit-color);
+  background: var(--hit-key-color);
 }
 
 .key.active::after {
-  color: #fff;
+  color: var(--hit-key-text-color);
 }
 
-/* Base keeps gameplay visuals. Top active layer draws only the white key. */
+/* Base keeps gameplay visuals. Top layer draws only the current target. */
 .keyboard-active .key::before,
 .keyboard-active .key::after,
 .keyboard-confetti .key::before,
@@ -265,26 +297,92 @@ button {
 
 .keyboard-active .key.next-letter::before {
   display: block;
-  background: #fff;
+  background: var(--target-key-color);
 }
 
 .keyboard-active .key.next-letter::after {
-  color: #000;
+  color: var(--target-key-text-color);
 }
 
-/* A repeated letter can remain the next target after a correct hit.
-   Its top proxy must still show the hit flash instead of covering it in white. */
+.keyboard-active .key.next-letter.hover-target::before {
+  background: var(--hover-key-color);
+}
+
+.keyboard-active .key.next-letter.hover-target::after {
+  color: var(--hover-key-text-color);
+}
+
+/* Repeated letters must still flash even when the same proxy stays active. */
 .keyboard-active .key.next-letter.active::before {
-  background: var(--key-hit-color);
+  background: var(--hit-key-color);
 }
 
 .keyboard-active .key.next-letter.active::after {
-  color: #fff;
+  color: var(--hit-key-text-color);
 }
 
 .keyboard-confetti .key,
 .keyboard-active .key {
   pointer-events: none;
+}
+
+.score {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  z-index: 4;
+  color: var(--score-color);
+  font-family: var(--score-font-family);
+  font-size: var(--score-font-size);
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;
+  transform-style: preserve-3d;
+  transform: translate3d(calc(-50% + var(--score-offset-x)), var(--score-offset-y), var(--score-offset-z));
+}
+
+.score.is-hidden {
+  display: none;
+}
+
+.straight-line-world-anchor {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.straight-line-screen-layer {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 4500;
+}
+
+.straight-line-visual {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: var(--straight-line-thickness);
+  margin-top: calc(var(--straight-line-thickness) / -2);
+  background: var(--straight-line-color);
+  opacity: 0;
+  transform-origin: 0 50%;
+  pointer-events: none;
+  will-change: width, transform, opacity;
+  transition: opacity var(--straight-line-fade-duration) linear;
+}
+
+.straight-line-visual.is-broken {
+  background: var(--straight-line-broken-color);
 }
 
 .confetti-world-anchor {
@@ -313,8 +411,8 @@ button {
   top: 0;
   pointer-events: none;
   user-select: none;
-  font-family: Consolas, "Courier New", monospace;
-  font-weight: 700;
+  font-family: var(--font-family);
+  font-weight: 400;
   line-height: 1;
   white-space: nowrap;
   transform-origin: 50% 50%;

@@ -94,6 +94,8 @@ Current 3D parameters
 - mouseSensitivity: 0.10
 - maxYaw: 64
 - maxPitch: 32
+- aimLerpEnabled: true
+- aimLerpStrength: 0.075
 - horizontalWarp: 25
 - verticalWarp: 5
 - horizontalDepth: 64
@@ -178,14 +180,56 @@ GRID CELL TERMINATION
 - Interior wall divisions are drawn separately from the twelve physical box edges; do not double-draw boundary lines.
 
 AIM LERP / CINEMATIC AIM
-- Smoothed aim is optional and must default OFF.
+- Smoothed aim is optional and currently defaults ON.
 - `aimLerpEnabled` controls whether camera orientation eases toward mouse-input targets.
-- `aimLerpStrength` controls damping strength and should be frame-rate normalized.
+- `aimLerpStrength` controls damping strength and should be frame-rate normalized. Current default: 0.075.
 - Disabling/enabling smoothing must preserve the currently visible yaw/pitch without a camera jump.
 - Smoothing must respect the same `maxYaw`, `maxPitch`, perspective, and shared world transform as immediate aim.
 - Physical keyboard input remains disabled; this feature changes mouse-look motion only.
 
 Hit-flash rule:
 - Every key click that triggers the hit flash must visibly show the configured hit color, including when the same letter remains the next target in a repeated-letter sequence.
-- The hit color is controlled by CONFIG.keyHitColor as a hex value.
+- The hit color is controlled by CONFIG.hitKeyColor as a hex value. Current default: #0066ff.
 - Re-triggering the same key before its flash ends restarts the flash timer rather than allowing an older timer to cut the new flash short.
+
+
+CONFIDENCE KEY STATES
+- Inactive keys use `inactiveKeyColor` (default #1a1a1a, roughly 10% brightness).
+- Only the single letter immediately following the current target uses `futureKeyColor` (default #404040, roughly 25%). All later letters remain inactive/dark until they become the immediate follow-up.
+- The immediate required target uses `targetKeyColor` (default #999999, roughly 60%).
+- When the centered crosshair is actually over the immediate required target, it uses `hoverKeyColor` (default #ffffff) with `hoverKeyTextColor` (default #000000).
+- Hit flash has highest visual priority and uses `hitKeyColor` / `hitKeyTextColor`.
+- The immediately following character alone receives both the 25% preview color and `followingPopRatio` preview depth.
+- Repeated letters must preserve hit-flash priority even when the same physical key remains the target.
+
+STRAIGHT-LINE BANKING
+- Straight-line analysis uses the actual rendered camera motion after aim lerping: `cameraYaw` / `cameraPitch`, never raw mouse delta for scoring.
+- Raw mouse movement is only allowed to arm a new target attempt so residual lerp tail from the previous click cannot accidentally begin the next line.
+- Each correct target click creates at most one line attempt for the next target.
+- The first meaningful rendered movement establishes the reference direction.
+- Every subsequent meaningful rendered movement is compared against that original reference direction, not just the previous frame. This prevents a gradual curve from being treated as straight.
+- Movement below `straightLineMinStep` is ignored: it neither adds points nor breaks a line.
+- If direction deviation exceeds `straightLineBreakAngle`, that target's line is broken and locked. It cannot restart until the next correct target click.
+- Broken lines never subtract points. They simply bank zero.
+- Clean line points are accumulated from rendered angular distance and multiplied by `straightLinePointsPerDegree`.
+- Points bank only when the player correctly clicks the current target.
+- The banked total only counts upward. Do not add percentages, grades, timers, accuracy labels, ranks, or judgment language.
+- The first target after page load has no incoming scoring line.
+- At a word boundary, the next line opportunity starts only after the next word appears.
+- Repeated adjacent letters are valid: if no movement occurs between clicks, the second hit banks zero but still advances normally.
+- Toggling aim lerp, losing pointer lock, blurring the window, or hiding the tab invalidates an in-progress unbanked line without affecting the banked score.
+- The visible line uses one reusable element. Do not create a DOM element per frame.
+- The line start is anchored to a world-space point corresponding to the camera orientation at the start of the attempt; its visible screen line is projected from that anchor to the center crosshair.
+- `straightLineEnabled` is the global toggle. Runtime iteration may use `setAimTyperStraightLine(true/false)`.
+
+SCORE COUNTER
+- The score is a plain banked-points number below the keyboard.
+- It is inside the gameplay 3D world so it moves with the keyboard/camera rather than behaving like a fixed HUD.
+- `scoreEnabled`, `scoreColor`, `scoreFontSize`, `scoreFontFamily`, `scoreOffsetX/Y/Z`, and `scoreRounding` are configurable.
+- Keep score presentation plain: no labels, badges, combo text, rankings, high-score pressure, or animated reward treatment unless explicitly requested.
+
+FONT
+- The project default font is JetBrains Mono, with Consolas / Courier New / monospace fallback.
+- `fontFamily` controls the global gameplay font; `scoreFontFamily` can override the counter.
+- Keep `assets/fonts/` present as the project font-assets location.
+- The distributed build does not bundle font binaries; JetBrains Mono is requested through Google Fonts and falls back cleanly when unavailable.
