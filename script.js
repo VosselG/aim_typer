@@ -49,7 +49,7 @@ const CONFIG = {
   straightLineArmSkipSamples: 1,  // meaningful rendered samples ignored after fresh raw input arms a new attempt.
   straightLinePointsPerDegree: 1,
   straightLineFadeDuration: 0.15, // seconds.
-  straightLineWorldDistance: 600, // world px. Radius of the invisible aim shell used only for line rendering.
+  straightLineWorldDistance: 500, // world px. Radius of the invisible aim shell used only for line rendering.
   straightLineArcMaxSegments: 32, // maximum reusable 3D pieces used to draw the spherical aim arc.
   straightLineArcDegreesPerSegment: 3, // target angular span per visual segment.
   straightLineArcSegmentOverlap: 0.75, // world px. Tiny overlap that hides seams between arc pieces.
