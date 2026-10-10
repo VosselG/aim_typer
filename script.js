@@ -42,11 +42,18 @@ const CONFIG = {
   straightLineOpacity: 1.0,       // 0-1.
   straightLineBreakAngle: 15,     // degrees from the initial rendered movement direction.
   straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
-  straightLineBankMaxSpeed: 8,    // deg/s. Must be at or below this rendered speed when clicking to bank.
+  straightLineSettleSpeed: 3,     // deg/s. Falling to/below this can resolve the single movement burst.
+  straightLineSettleConfirmMs: 35, // ms. Low speed must remain confirmed before the stroke resolves.
+  straightLineResumeBreakSpeed: 8,// deg/s. Re-accelerating to/above this after settling breaks the line.
+  straightLineMinSettleDistance: 0.25, // degrees. Prevents near-zero movement from settling/banking.
   straightLineArmSkipSamples: 1,  // meaningful rendered samples ignored after fresh raw input arms a new attempt.
   straightLinePointsPerDegree: 1,
   straightLineFadeDuration: 0.15, // seconds.
-  straightLineDepth: 0,           // px offset from the default camera-radius anchor.
+  straightLineWorldDistance: 600, // world px. Radius of the invisible aim shell used only for line rendering.
+  straightLineArcMaxSegments: 32, // maximum reusable 3D pieces used to draw the spherical aim arc.
+  straightLineArcDegreesPerSegment: 3, // target angular span per visual segment.
+  straightLineArcSegmentOverlap: 0.75, // world px. Tiny overlap that hides seams between arc pieces.
+  straightLineLandedExitGraceMs: 35, // ms. Tiny target-edge flicker grace after a valid landing.
 
   // Banked-point counter below the keyboard.
   scoreEnabled: true,
@@ -125,8 +132,9 @@ const activeKeyboard = document.getElementById("activeKeyboard");
 const environment = document.getElementById("environment");
 const confettiScreen = document.getElementById("confettiScreen");
 const scoreEl = document.getElementById("score");
-const straightLineStartAnchor = document.getElementById("straightLineStartAnchor");
-const straightLineVisual = document.getElementById("straightLineVisual");
+const straightLineWorldLayer = document.getElementById("straightLineWorldLayer");
+let straightLineSegments = [];
+let straightLineActiveSegmentCount = 0;
 
 const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
 const keyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
@@ -147,22 +155,42 @@ const activeKeyByLetter = new Map(activeKeys.map((key) => [key.dataset.key, key]
 const keyGeometryByLetter = new Map();
 
 // Straight-line banking evaluates rendered camera movement (post-lerp).
+const LINE_STATE = Object.freeze({
+  IDLE: "idle",
+  WAITING: "waiting",
+  ARMED: "armed",
+  TRACKING: "tracking",
+  LANDED: "landed",
+  BROKEN: "broken"
+});
+
 let bankedScore = 0;
-let lineEligible = false;
-let lineTracking = false;
-let lineBroken = false;
-let lineAwaitingFreshInput = false;
+let lineState = LINE_STATE.IDLE;
+let lineAttemptId = 0;
 let lineReferenceDirX = 0;
 let lineReferenceDirY = 0;
+let lineLastValidDirX = 0;
+let lineLastValidDirY = 0;
+let lineHasBeenAboveSettleSpeed = false;
 let currentLineDistance = 0;
 let currentLinePoints = 0;
+let landedLinePoints = 0;
 let lineOriginYaw = 0;
 let lineOriginPitch = 0;
+let lineStartYaw = null;
+let lineStartPitch = null;
+let lineEndYaw = null;
+let lineEndPitch = null;
+let landedIncomingDirX = 0;
+let landedIncomingDirY = 0;
+let landedAtTime = 0;
 let previousRenderedYaw = cameraYaw;
 let previousRenderedPitch = cameraPitch;
 let previousRenderedSampleTime = performance.now();
 let renderedAimSpeed = 0;
-let renderedAimSpeedSettleTimer = 0;
+let renderedAimIdleTimer = 0;
+let settleCandidateTimer = 0;
+let landedExitTimer = 0;
 let lineArmSkipSamplesRemaining = 0;
 let lineArmRawDirX = 0;
 let lineArmRawDirY = 0;
@@ -650,75 +678,247 @@ function clearLineFadeTimer() {
   lineFadeTimer = 0;
 }
 
+function ensureStraightLineSegmentPool() {
+  const requiredCount = boundedInteger(CONFIG.straightLineArcMaxSegments, 32, 1, 128);
+  if (straightLineSegments.length === requiredCount) return;
+
+  clearLineFadeTimer();
+  straightLineWorldLayer.innerHTML = "";
+  straightLineSegments = [];
+  straightLineActiveSegmentCount = 0;
+  straightLineWorldLayer.classList.remove("is-broken");
+
+  for (let index = 0; index < requiredCount; index += 1) {
+    const segment = document.createElement("div");
+    segment.className = "straight-line-segment";
+    segment.style.width = "0px";
+    segment.style.opacity = "0";
+    straightLineWorldLayer.appendChild(segment);
+    straightLineSegments.push(segment);
+  }
+}
+
+function resetStraightLineSegmentPool() {
+  straightLineSegments.forEach((segment) => {
+    segment.style.opacity = "0";
+    segment.style.width = "0px";
+  });
+  straightLineActiveSegmentCount = 0;
+  straightLineWorldLayer.classList.remove("is-broken");
+}
+
 function hideStraightLineVisual(immediate = false, broken = false) {
   clearLineFadeTimer();
-  straightLineVisual.classList.toggle("is-broken", broken);
+  ensureStraightLineSegmentPool();
+  straightLineWorldLayer.classList.toggle("is-broken", broken);
+
+  const activeCount = Math.min(straightLineActiveSegmentCount, straightLineSegments.length);
 
   if (immediate || Number(CONFIG.straightLineFadeDuration) <= 0) {
-    straightLineVisual.style.opacity = "0";
-    straightLineVisual.style.width = "0px";
-    straightLineVisual.classList.remove("is-broken");
+    resetStraightLineSegmentPool();
     return;
   }
 
-  straightLineVisual.style.opacity = "0";
+  for (let index = 0; index < activeCount; index += 1) {
+    straightLineSegments[index].style.opacity = "0";
+  }
+
   lineFadeTimer = window.setTimeout(() => {
-    straightLineVisual.style.width = "0px";
-    straightLineVisual.classList.remove("is-broken");
+    resetStraightLineSegmentPool();
     lineFadeTimer = 0;
   }, Math.max(0, Number(CONFIG.straightLineFadeDuration) || 0) * 1000);
 }
 
-function setLineAnchorForOrientation(yawDegrees, pitchDegrees) {
-  const radius = Math.max(1, Number(CONFIG.perspective) + (Number(CONFIG.straightLineDepth) || 0));
+function normalizeVector3(vector, fallback = { x: 0, y: 0, z: 1 }) {
+  const length = Math.hypot(vector.x, vector.y, vector.z);
+  if (length <= 1e-8) return { ...fallback };
+  return {
+    x: vector.x / length,
+    y: vector.y / length,
+    z: vector.z / length
+  };
+}
+
+function dotVector3(a, b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function crossVector3(a, b) {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x
+  };
+}
+
+function aimWorldPointForOrientation(yawDegrees, pitchDegrees) {
+  const radius = Math.max(1, Number(CONFIG.straightLineWorldDistance) || 600);
   const yaw = degreesToRadians(yawDegrees);
   const pitch = degreesToRadians(pitchDegrees);
   const cosPitch = Math.cos(pitch);
 
-  // world transform = rotateX(-pitch) rotateY(yaw), around z=perspective.
-  // This is the inverse-rotated center ray, so the anchor sits exactly under
-  // the crosshair at the line's start orientation and then drifts in world
-  // space as the player looks away from it.
-  const x = radius * cosPitch * Math.sin(yaw);
-  const y = radius * Math.sin(pitch);
-  const z = Number(CONFIG.perspective) - radius * cosPitch * Math.cos(yaw);
+  // The camera/player pivot for this CSS 3D world is at z = perspective.
+  // Every sampled arc point lies on one fixed-radius shell around that pivot.
+  return {
+    x: radius * cosPitch * Math.sin(yaw),
+    y: radius * Math.sin(pitch),
+    z: Number(CONFIG.perspective) - radius * cosPitch * Math.cos(yaw)
+  };
+}
 
-  straightLineStartAnchor.style.transform =
-    `translate3d(calc(-50% + ${x}px), calc(-50% + ${y}px), ${z}px)`;
+function hasStraightLineGeometry() {
+  return [lineStartYaw, lineStartPitch, lineEndYaw, lineEndPitch].every(Number.isFinite);
+}
+
+function lineFacingBasis(start, end) {
+  const segment = {
+    x: end.x - start.x,
+    y: end.y - start.y,
+    z: end.z - start.z
+  };
+  const length = Math.hypot(segment.x, segment.y, segment.z);
+  if (length <= 1e-6) return null;
+
+  const xAxis = {
+    x: segment.x / length,
+    y: segment.y / length,
+    z: segment.z / length
+  };
+
+  const midpoint = {
+    x: (start.x + end.x) / 2,
+    y: (start.y + end.y) / 2,
+    z: (start.z + end.z) / 2
+  };
+
+  // Keep each thin rectangular arc piece facing the player while its local X
+  // axis remains the true 3D direction between neighboring shell samples.
+  const toCamera = normalizeVector3({
+    x: -midpoint.x,
+    y: -midpoint.y,
+    z: Number(CONFIG.perspective) - midpoint.z
+  });
+
+  const parallel = dotVector3(toCamera, xAxis);
+  let zAxis = {
+    x: toCamera.x - xAxis.x * parallel,
+    y: toCamera.y - xAxis.y * parallel,
+    z: toCamera.z - xAxis.z * parallel
+  };
+
+  if (Math.hypot(zAxis.x, zAxis.y, zAxis.z) <= 1e-6) {
+    const fallbackUp = Math.abs(xAxis.y) < 0.9
+      ? { x: 0, y: 1, z: 0 }
+      : { x: 0, y: 0, z: 1 };
+    zAxis = crossVector3(xAxis, fallbackUp);
+  }
+
+  zAxis = normalizeVector3(zAxis);
+  const yAxis = normalizeVector3(crossVector3(zAxis, xAxis), { x: 0, y: 1, z: 0 });
+
+  return { xAxis, yAxis, zAxis, length };
+}
+
+function render3DSegment(element, start, end, overlap = 0) {
+  const basis = lineFacingBasis(start, end);
+  if (!basis) {
+    element.style.width = "0px";
+    element.style.opacity = "0";
+    return false;
+  }
+
+  const { xAxis, yAxis, zAxis, length } = basis;
+  const matrix = [
+    xAxis.x, xAxis.y, xAxis.z, 0,
+    yAxis.x, yAxis.y, yAxis.z, 0,
+    zAxis.x, zAxis.y, zAxis.z, 0,
+    0, 0, 0, 1
+  ].map((value) => Math.abs(value) < 1e-10 ? 0 : Number(value.toFixed(8))).join(",");
+
+  const thickness = Math.max(0.25, Number(CONFIG.straightLineThickness) || 1);
+  const safeOverlap = Math.max(0, Number(overlap) || 0);
+  const halfOverlap = safeOverlap / 2;
+  const renderStart = {
+    x: start.x - xAxis.x * halfOverlap,
+    y: start.y - xAxis.y * halfOverlap,
+    z: start.z - xAxis.z * halfOverlap
+  };
+
+  element.style.width = `${length + safeOverlap}px`;
+  element.style.transform =
+    `translate3d(${renderStart.x}px, ${renderStart.y}px, ${renderStart.z}px) ` +
+    `matrix3d(${matrix}) translate3d(0, ${-thickness / 2}px, 0)`;
+  element.style.opacity = String(clamp(CONFIG.straightLineOpacity, 0, 1));
+  return true;
+}
+
+function renderStraightLineArc(broken = false) {
+  if (!CONFIG.straightLineEnabled || !hasStraightLineGeometry()) return;
+
+  ensureStraightLineSegmentPool();
+  clearLineFadeTimer();
+  straightLineWorldLayer.classList.toggle("is-broken", broken);
+
+  const deltaYaw = lineEndYaw - lineStartYaw;
+  const deltaPitch = lineEndPitch - lineStartPitch;
+  const angularSpan = Math.hypot(deltaYaw, deltaPitch);
+  const degreesPerSegment = Math.max(0.25, Number(CONFIG.straightLineArcDegreesPerSegment) || 3);
+  const maxSegments = straightLineSegments.length;
+  const activeCount = clamp(Math.ceil(angularSpan / degreesPerSegment), 1, maxSegments);
+  const overlap = Math.max(0, Number(CONFIG.straightLineArcSegmentOverlap) || 0);
+
+  let startPoint = aimWorldPointForOrientation(lineStartYaw, lineStartPitch);
+
+  for (let index = 0; index < activeCount; index += 1) {
+    const t = (index + 1) / activeCount;
+    const yaw = lineStartYaw + deltaYaw * t;
+    const pitch = lineStartPitch + deltaPitch * t;
+    const endPoint = aimWorldPointForOrientation(yaw, pitch);
+    render3DSegment(straightLineSegments[index], startPoint, endPoint, overlap);
+    startPoint = endPoint;
+  }
+
+  for (let index = activeCount; index < straightLineSegments.length; index += 1) {
+    straightLineSegments[index].style.opacity = "0";
+    straightLineSegments[index].style.width = "0px";
+  }
+
+  straightLineActiveSegmentCount = activeCount;
 }
 
 function updateStraightLineVisual() {
-  if (!CONFIG.straightLineEnabled || !lineTracking || lineBroken) return;
+  if (!CONFIG.straightLineEnabled) return;
 
-  const rect = straightLineStartAnchor.getBoundingClientRect();
-  const startX = rect.left + rect.width / 2;
-  const startY = rect.top + rect.height / 2;
-  const endX = window.innerWidth / 2;
-  const endY = window.innerHeight / 2;
-  const dx = endX - startX;
-  const dy = endY - startY;
-  const length = Math.hypot(dx, dy);
-  const angle = Math.atan2(dy, dx) * 180 / Math.PI;
-
-  clearLineFadeTimer();
-  straightLineVisual.classList.remove("is-broken");
-  straightLineVisual.style.width = `${length}px`;
-  straightLineVisual.style.transform = `translate3d(${startX}px, ${startY}px, 0) rotate(${angle}deg)`;
-  straightLineVisual.style.opacity = String(clamp(CONFIG.straightLineOpacity, 0, 1));
+  if (
+    (lineState === LINE_STATE.TRACKING || lineState === LINE_STATE.LANDED) &&
+    hasStraightLineGeometry()
+  ) {
+    renderStraightLineArc(false);
+  }
 }
 
-function clearRenderedAimSpeedSettleTimer() {
-  if (!renderedAimSpeedSettleTimer) return;
-  window.clearTimeout(renderedAimSpeedSettleTimer);
-  renderedAimSpeedSettleTimer = 0;
+function clearRenderedAimIdleTimer() {
+  if (!renderedAimIdleTimer) return;
+  window.clearTimeout(renderedAimIdleTimer);
+  renderedAimIdleTimer = 0;
 }
 
-function scheduleRenderedAimSpeedSettle() {
-  clearRenderedAimSpeedSettleTimer();
-  renderedAimSpeedSettleTimer = window.setTimeout(() => {
-    renderedAimSpeed = 0;
-    renderedAimSpeedSettleTimer = 0;
-  }, 34);
+function clearSettleCandidateTimer() {
+  if (!settleCandidateTimer) return;
+  window.clearTimeout(settleCandidateTimer);
+  settleCandidateTimer = 0;
+}
+
+function clearLandedExitTimer() {
+  if (!landedExitTimer) return;
+  window.clearTimeout(landedExitTimer);
+  landedExitTimer = 0;
+}
+
+function clearStraightLineStateTimers() {
+  clearRenderedAimIdleTimer();
+  clearSettleCandidateTimer();
+  clearLandedExitTimer();
 }
 
 function syncRenderedAimSample(resetSpeed = true) {
@@ -727,46 +927,92 @@ function syncRenderedAimSample(resetSpeed = true) {
   previousRenderedSampleTime = performance.now();
 
   if (resetSpeed) {
-    clearRenderedAimSpeedSettleTimer();
+    clearRenderedAimIdleTimer();
     renderedAimSpeed = 0;
   }
 }
 
-function getRenderedAimSpeedForBank() {
-  return Math.max(0, Number(renderedAimSpeed) || 0);
+function currentRequiredLetter() {
+  return currentWord()[typed.length] || null;
 }
 
-function beginStraightLineOpportunity() {
-  currentLineDistance = 0;
-  currentLinePoints = 0;
+function isAimedAtRequiredTarget() {
+  const requiredLetter = currentRequiredLetter();
+  if (!requiredLetter) return false;
+  const key = aimedKey();
+  return Boolean(key && key.dataset.key === requiredLetter);
+}
+
+function resetStraightLineData() {
   lineReferenceDirX = 0;
   lineReferenceDirY = 0;
-  lineTracking = false;
-  lineBroken = false;
+  lineLastValidDirX = 0;
+  lineLastValidDirY = 0;
+  lineHasBeenAboveSettleSpeed = false;
+  currentLineDistance = 0;
+  currentLinePoints = 0;
+  landedLinePoints = 0;
+  lineOriginYaw = cameraYaw;
+  lineOriginPitch = cameraPitch;
+  lineStartYaw = null;
+  lineStartPitch = null;
+  lineEndYaw = null;
+  lineEndPitch = null;
+  landedIncomingDirX = 0;
+  landedIncomingDirY = 0;
+  landedAtTime = 0;
   lineArmSkipSamplesRemaining = 0;
   lineArmRawDirX = 0;
   lineArmRawDirY = 0;
+}
+
+function resetStraightLineToIdle() {
+  lineAttemptId += 1;
+  clearStraightLineStateTimers();
+  resetStraightLineData();
+  lineState = LINE_STATE.IDLE;
+  hideStraightLineVisual(true);
+  syncRenderedAimSample();
+}
+
+function beginStraightLineOpportunity() {
+  lineAttemptId += 1;
+  clearStraightLineStateTimers();
+  resetStraightLineData();
 
   if (!CONFIG.straightLineEnabled) {
-    lineEligible = false;
-    lineAwaitingFreshInput = false;
+    lineState = LINE_STATE.IDLE;
+    hideStraightLineVisual(true);
     syncRenderedAimSample();
     return;
   }
 
   // Every target begins by waiting for NEW physical mouse input. Rendered
   // motion left over from the previous lerped flick is deliberately ignored.
-  lineEligible = true;
-  lineAwaitingFreshInput = true;
+  lineState = LINE_STATE.WAITING;
   lineOriginYaw = cameraYaw;
   lineOriginPitch = cameraPitch;
-  setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
+  hideStraightLineVisual(true);
+  syncRenderedAimSample();
+}
+
+function resetArmedAttemptToWaiting() {
+  if (!CONFIG.straightLineEnabled) {
+    resetStraightLineToIdle();
+    return;
+  }
+
+  lineAttemptId += 1;
+  clearStraightLineStateTimers();
+  resetStraightLineData();
+  lineState = LINE_STATE.WAITING;
   hideStraightLineVisual(true);
   syncRenderedAimSample();
 }
 
 function armStraightLineFromFreshInput(event) {
-  if (!CONFIG.straightLineEnabled || !lineEligible || lineBroken || lineTracking) return;
+  if (!CONFIG.straightLineEnabled) return;
+  if (lineState !== LINE_STATE.WAITING && lineState !== LINE_STATE.ARMED) return;
 
   const rawX = Number(event?.movementX) || 0;
   const rawY = Number(event?.movementY) || 0;
@@ -776,44 +1022,223 @@ function armStraightLineFromFreshInput(event) {
   lineArmRawDirX = rawX / rawMagnitude;
   lineArmRawDirY = rawY / rawMagnitude;
 
-  // Once armed but before rendered tracking actually starts, keep the intended
-  // direction synced to the player's latest physical movement. This avoids a
-  // stale arm direction if the first input hit a camera clamp or was still part
-  // of the previous motion. Do not restart the sample-skip counter.
-  if (!lineAwaitingFreshInput) return;
+  // Once armed but before rendered tracking starts, keep the intended
+  // direction synced to the player's latest physical movement. This prevents
+  // a stale direction while the old lerp tail is still dissipating.
+  if (lineState === LINE_STATE.ARMED) return;
 
   hideStraightLineVisual(true);
-  lineAwaitingFreshInput = false;
+  lineState = LINE_STATE.ARMED;
   lineArmSkipSamplesRemaining = CONFIG.aimLerpEnabled
     ? boundedInteger(CONFIG.straightLineArmSkipSamples, 1, 0, 30)
     : 0;
   lineOriginYaw = cameraYaw;
   lineOriginPitch = cameraPitch;
-  setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
+  lineStartYaw = null;
+  lineStartPitch = null;
+  lineEndYaw = null;
+  lineEndPitch = null;
 
   // Establish a fresh rendered baseline at the instant new physical intent is
   // detected. The configured sample skip absorbs any remaining lerp tail.
   syncRenderedAimSample();
 }
 
-function invalidateStraightLineAttempt(showBroken = true) {
-  const hadVisibleLine = lineTracking;
-  lineEligible = false;
-  lineTracking = false;
-  lineBroken = true;
-  lineAwaitingFreshInput = false;
+function breakStraightLine(reason = "broken", showBroken = true) {
+  if (lineState === LINE_STATE.BROKEN) return;
+
+  const hadVisibleLine =
+    (lineState === LINE_STATE.TRACKING || lineState === LINE_STATE.LANDED) &&
+    hasStraightLineGeometry();
+
+  lineAttemptId += 1;
+  clearStraightLineStateTimers();
+  lineState = LINE_STATE.BROKEN;
   lineArmSkipSamplesRemaining = 0;
   lineArmRawDirX = 0;
   lineArmRawDirY = 0;
   currentLinePoints = 0;
+  landedLinePoints = 0;
 
+  // Keep the last valid/frozen world-space geometry for the broken fade.
   if (hadVisibleLine) {
+    renderStraightLineArc(showBroken);
     hideStraightLineVisual(false, showBroken);
   } else {
     hideStraightLineVisual(true);
   }
 
   syncRenderedAimSample();
+  return reason;
+}
+
+function landStraightLine(timestamp = performance.now()) {
+  if (lineState !== LINE_STATE.TRACKING) return false;
+
+  clearSettleCandidateTimer();
+  clearRenderedAimIdleTimer();
+
+  lineEndYaw = cameraYaw;
+  lineEndPitch = cameraPitch;
+  landedLinePoints = Math.max(0, currentLinePoints);
+  landedIncomingDirX = lineLastValidDirX || lineReferenceDirX;
+  landedIncomingDirY = lineLastValidDirY || lineReferenceDirY;
+  landedAtTime = Number.isFinite(timestamp) ? timestamp : performance.now();
+  lineState = LINE_STATE.LANDED;
+
+  renderStraightLineArc(false);
+  return true;
+}
+
+function canResolveStraightLineSettle() {
+  if (lineState !== LINE_STATE.TRACKING) return false;
+
+  const minimumDistance = Math.max(0, Number(CONFIG.straightLineMinSettleDistance) || 0);
+  const settleSpeed = Math.max(0, Number(CONFIG.straightLineSettleSpeed) || 0);
+
+  return (
+    lineHasBeenAboveSettleSpeed &&
+    currentLineDistance >= minimumDistance &&
+    renderedAimSpeed <= settleSpeed
+  );
+}
+
+function resolveStraightLineSettle(attemptId = lineAttemptId, timestamp = performance.now()) {
+  if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return false;
+  if (!canResolveStraightLineSettle()) return false;
+
+  clearSettleCandidateTimer();
+  clearRenderedAimIdleTimer();
+
+  // Capture the actual rendered endpoint at the confirmed end of the stroke.
+  lineEndYaw = cameraYaw;
+  lineEndPitch = cameraPitch;
+  renderStraightLineArc(false);
+
+  if (isAimedAtRequiredTarget()) {
+    return landStraightLine(timestamp);
+  }
+
+  breakStraightLine("settled-off-target", true);
+  return true;
+}
+
+function updateSettleCandidate(timestamp = performance.now()) {
+  if (lineState !== LINE_STATE.TRACKING) {
+    clearSettleCandidateTimer();
+    return;
+  }
+
+  const settleSpeed = Math.max(0, Number(CONFIG.straightLineSettleSpeed) || 0);
+  const minimumDistance = Math.max(0, Number(CONFIG.straightLineMinSettleDistance) || 0);
+
+  if (renderedAimSpeed > settleSpeed) {
+    lineHasBeenAboveSettleSpeed = true;
+    clearSettleCandidateTimer();
+    return;
+  }
+
+  if (!lineHasBeenAboveSettleSpeed || currentLineDistance < minimumDistance) {
+    clearSettleCandidateTimer();
+    return;
+  }
+
+  if (settleCandidateTimer) return;
+
+  const attemptId = lineAttemptId;
+  const confirmMs = Math.max(0, Number(CONFIG.straightLineSettleConfirmMs) || 0);
+
+  if (confirmMs <= 0) {
+    resolveStraightLineSettle(attemptId, timestamp);
+    return;
+  }
+
+  settleCandidateTimer = window.setTimeout(() => {
+    settleCandidateTimer = 0;
+    if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return;
+    resolveStraightLineSettle(attemptId, performance.now());
+  }, confirmMs);
+}
+
+function scheduleRenderedAimIdleCheck() {
+  clearRenderedAimIdleTimer();
+  if (lineState !== LINE_STATE.TRACKING) return;
+
+  const attemptId = lineAttemptId;
+  const confirmMs = Math.max(0, Number(CONFIG.straightLineSettleConfirmMs) || 0);
+
+  renderedAimIdleTimer = window.setTimeout(() => {
+    renderedAimIdleTimer = 0;
+    if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return;
+
+    // If no rendered sample arrived for the confirmation window, the visible
+    // camera has stopped. Resolve that stationary period even though RAF may
+    // have ended and no explicit zero-speed frame will arrive.
+    renderedAimSpeed = 0;
+    resolveStraightLineSettle(attemptId, performance.now());
+  }, confirmMs);
+}
+
+function scheduleLandedExitCheck() {
+  if (landedExitTimer || lineState !== LINE_STATE.LANDED) return;
+
+  const attemptId = lineAttemptId;
+  const graceMs = Math.max(0, Number(CONFIG.straightLineLandedExitGraceMs) || 0);
+
+  if (graceMs <= 0) {
+    if (!isAimedAtRequiredTarget()) breakStraightLine("landed-left-target", true);
+    return;
+  }
+
+  landedExitTimer = window.setTimeout(() => {
+    landedExitTimer = 0;
+    if (attemptId !== lineAttemptId || lineState !== LINE_STATE.LANDED) return;
+    if (!isAimedAtRequiredTarget()) {
+      breakStraightLine("landed-left-target", true);
+    }
+  }, graceMs);
+}
+
+function updateLandedValidity(timestamp, magnitude, deltaYaw, deltaPitch) {
+  if (lineState !== LINE_STATE.LANDED) return;
+
+  const now = Number.isFinite(timestamp) ? timestamp : performance.now();
+  if (now <= landedAtTime) return;
+
+  if (isAimedAtRequiredTarget()) {
+    clearLandedExitTimer();
+  } else {
+    scheduleLandedExitCheck();
+  }
+
+  if (lineState !== LINE_STATE.LANDED) return;
+
+  const resumeBreakSpeed = Math.max(0, Number(CONFIG.straightLineResumeBreakSpeed) || 0);
+  if (magnitude > 0 && renderedAimSpeed >= resumeBreakSpeed) {
+    breakStraightLine("landed-resume", true);
+    return;
+  }
+
+  const settleSpeed = Math.max(0, Number(CONFIG.straightLineSettleSpeed) || 0);
+  const minStep = Math.max(0, Number(CONFIG.straightLineMinStep) || 0);
+
+  // Do not normalize microscopic movement. Near zero speed, the apparent
+  // direction is numerically unstable and should not invalidate a landing.
+  if (renderedAimSpeed <= settleSpeed || magnitude < minStep) return;
+
+  const dirX = deltaYaw / magnitude;
+  const dirY = deltaPitch / magnitude;
+  const dot = clamp(
+    landedIncomingDirX * dirX + landedIncomingDirY * dirY,
+    -1,
+    1
+  );
+  const changeAngle = Math.acos(dot) * 180 / Math.PI;
+  const breakAngle = Math.max(0, Number(CONFIG.straightLineBreakAngle) || 0);
+
+  if (changeAngle > breakAngle) {
+    breakStraightLine("landed-direction-change", true);
+  }
 }
 
 function sampleRenderedAim(timestamp = performance.now()) {
@@ -829,60 +1254,86 @@ function sampleRenderedAim(timestamp = performance.now()) {
   const magnitude = Math.hypot(deltaYaw, deltaPitch);
   if (deltaMs > 0.001) {
     renderedAimSpeed = magnitude / (deltaMs / 1000);
-    if (magnitude > 0) scheduleRenderedAimSpeedSettle();
   } else if (magnitude === 0) {
-    clearRenderedAimSpeedSettleTimer();
     renderedAimSpeed = 0;
   }
 
-  const minStep = Math.max(0, Number(CONFIG.straightLineMinStep) || 0);
+  if (!CONFIG.straightLineEnabled) return;
 
-  // Speed is always sampled, but old post-click lerp motion cannot create or
-  // modify the next scoring line until fresh physical mouse input arms it.
-  if (!CONFIG.straightLineEnabled || !lineEligible || lineBroken || lineAwaitingFreshInput) return;
-  if (magnitude < minStep) return;
-
-  if (lineArmSkipSamplesRemaining > 0) {
-    lineArmSkipSamplesRemaining -= 1;
-    // Move the visual/score origin forward with the skipped contaminated tail
-    // so the eventual line begins exactly where valid new rendered motion does.
-    lineOriginYaw = cameraYaw;
-    lineOriginPitch = cameraPitch;
-    setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
-    currentLineDistance = 0;
-    currentLinePoints = 0;
+  if (lineState === LINE_STATE.LANDED) {
+    updateLandedValidity(now, magnitude, deltaYaw, deltaPitch);
     return;
   }
 
-  const dirX = deltaYaw / magnitude;
-  const dirY = deltaPitch / magnitude;
+  if (lineState !== LINE_STATE.ARMED && lineState !== LINE_STATE.TRACKING) return;
 
-  if (!lineTracking) {
+  const minStep = Math.max(0, Number(CONFIG.straightLineMinStep) || 0);
+  if (magnitude < minStep) {
+    if (lineState === LINE_STATE.TRACKING) updateSettleCandidate(now);
+    return;
+  }
+
+  if (lineState === LINE_STATE.ARMED) {
+    if (lineArmSkipSamplesRemaining > 0) {
+      lineArmSkipSamplesRemaining -= 1;
+      // Move the score/visual origin forward with skipped residual motion so
+      // the eventual line starts where valid new rendered motion begins.
+      lineOriginYaw = cameraYaw;
+      lineOriginPitch = cameraPitch;
+      lineStartYaw = null;
+      lineStartPitch = null;
+      lineEndYaw = null;
+      lineEndPitch = null;
+      currentLineDistance = 0;
+      currentLinePoints = 0;
+      return;
+    }
+
+    const dirX = deltaYaw / magnitude;
+    const dirY = deltaPitch / magnitude;
+
     // If a new flick begins before the previous lerp tail fully settles, wait
-    // until the rendered motion broadly agrees with the new physical input.
-    // This prevents the old tail from becoming the new line's reference.
+    // until rendered motion broadly agrees with the new physical input.
     const hasArmDirection = lineArmRawDirX !== 0 || lineArmRawDirY !== 0;
     if (hasArmDirection) {
       const armDot = lineArmRawDirX * dirX + lineArmRawDirY * dirY;
       if (armDot < 0.5) {
         lineOriginYaw = cameraYaw;
         lineOriginPitch = cameraPitch;
-        setLineAnchorForOrientation(lineOriginYaw, lineOriginPitch);
+        lineStartYaw = null;
+        lineStartPitch = null;
+        lineEndYaw = null;
+        lineEndPitch = null;
         return;
       }
     }
 
-    lineTracking = true;
+    lineState = LINE_STATE.TRACKING;
     lineArmRawDirX = 0;
     lineArmRawDirY = 0;
     lineReferenceDirX = dirX;
     lineReferenceDirY = dirY;
+    lineLastValidDirX = dirX;
+    lineLastValidDirY = dirY;
+    lineStartYaw = lineOriginYaw;
+    lineStartPitch = lineOriginPitch;
+    lineEndYaw = cameraYaw;
+    lineEndPitch = cameraPitch;
     currentLineDistance = magnitude;
     currentLinePoints = currentLineDistance * Math.max(0, Number(CONFIG.straightLinePointsPerDegree) || 0);
-    updateStraightLineVisual();
+
+    const settleSpeed = Math.max(0, Number(CONFIG.straightLineSettleSpeed) || 0);
+    lineHasBeenAboveSettleSpeed = renderedAimSpeed > settleSpeed;
+
+    renderStraightLineArc(false);
+    scheduleRenderedAimIdleCheck();
+    updateSettleCandidate(now);
     return;
   }
 
+  // TRACKING
+  const dirX = deltaYaw / magnitude;
+  const dirY = deltaPitch / magnitude;
   const dot = clamp(
     lineReferenceDirX * dirX + lineReferenceDirY * dirY,
     -1,
@@ -892,64 +1343,52 @@ function sampleRenderedAim(timestamp = performance.now()) {
   const breakAngle = Math.max(0, Number(CONFIG.straightLineBreakAngle) || 0);
 
   if (changeAngle > breakAngle) {
-    invalidateStraightLineAttempt(true);
+    breakStraightLine("direction", true);
     return;
   }
 
+  // Only valid movement extends the path and earns points.
   currentLineDistance += magnitude;
   currentLinePoints = currentLineDistance * Math.max(0, Number(CONFIG.straightLinePointsPerDegree) || 0);
-  updateStraightLineVisual();
+  lineLastValidDirX = dirX;
+  lineLastValidDirY = dirY;
+  lineEndYaw = cameraYaw;
+  lineEndPitch = cameraPitch;
+
+  const settleSpeed = Math.max(0, Number(CONFIG.straightLineSettleSpeed) || 0);
+  if (renderedAimSpeed > settleSpeed) lineHasBeenAboveSettleSpeed = true;
+
+  renderStraightLineArc(false);
+  scheduleRenderedAimIdleCheck();
+  updateSettleCandidate(now);
 }
 
-function bankStraightLineAttempt() {
+function consumeStraightLineForCorrectClick() {
   let banked = 0;
-  const bankSpeed = getRenderedAimSpeedForBank();
-  const maxBankSpeed = Math.max(0, Number(CONFIG.straightLineBankMaxSpeed) || 0);
-  const speedIsBankable = bankSpeed <= maxBankSpeed;
-  const hasValidLine =
-    CONFIG.straightLineEnabled &&
-    lineEligible &&
-    lineTracking &&
-    !lineBroken;
 
-  if (hasValidLine && speedIsBankable) {
-    banked = Math.max(0, currentLinePoints);
+  if (CONFIG.straightLineEnabled && lineState === LINE_STATE.LANDED) {
+    banked = Math.max(0, landedLinePoints);
     bankedScore += banked;
     updateScoreDisplay();
-    hideStraightLineVisual(false, false);
-  } else if (hasValidLine) {
-    // A fast click still succeeds as gameplay, but this line banks zero.
-    hideStraightLineVisual(false, false);
-  } else {
-    hideStraightLineVisual(true);
   }
 
-  lineEligible = false;
-  lineTracking = false;
-  lineBroken = false;
-  lineAwaitingFreshInput = false;
-  lineArmSkipSamplesRemaining = 0;
-  lineArmRawDirX = 0;
-  lineArmRawDirY = 0;
-  currentLineDistance = 0;
-  currentLinePoints = 0;
+  // The reusable arc segment pool is disconnected immediately at the click so
+  // it can never overlap the following target's active stroke.
+  lineAttemptId += 1;
+  clearStraightLineStateTimers();
+  resetStraightLineData();
+  lineState = LINE_STATE.IDLE;
+  hideStraightLineVisual(true);
   syncRenderedAimSample();
   return banked;
 }
 
 function setAimTyperStraightLine(enabled) {
   CONFIG.straightLineEnabled = Boolean(enabled);
-  if (!CONFIG.straightLineEnabled) {
-    invalidateStraightLineAttempt(false);
-  } else {
-    // Enabling mid-target waits for the next correct click, preserving the
-    // one-attempt-per-target rule.
-    lineEligible = false;
-    lineBroken = false;
-    lineAwaitingFreshInput = false;
-    hideStraightLineVisual(true);
-    syncRenderedAimSample();
-  }
+
+  // Enabling mid-target intentionally does not create a free incoming stroke.
+  // The next accepted correct click creates the next WAITING opportunity.
+  resetStraightLineToIdle();
   return CONFIG.straightLineEnabled;
 }
 
@@ -1234,7 +1673,6 @@ function ensureAimLerpLoop() {
 function setAimTyperAimLerp(enabled) {
   const nextEnabled = Boolean(enabled);
   const changed = CONFIG.aimLerpEnabled !== nextEnabled;
-  const hadActiveLineOpportunity = lineEligible || lineTracking;
 
   CONFIG.aimLerpEnabled = nextEnabled;
 
@@ -1242,10 +1680,14 @@ function setAimTyperAimLerp(enabled) {
   targetCameraYaw = cameraYaw;
   targetCameraPitch = cameraPitch;
 
-  if (changed && hadActiveLineOpportunity) {
-    // A mode change invalidates the current unbanked motion, but the current
-    // target may start a fresh attempt after NEW physical mouse input.
-    beginStraightLineOpportunity();
+  if (changed) {
+    if (lineState === LINE_STATE.TRACKING || lineState === LINE_STATE.LANDED) {
+      breakStraightLine("lerp-toggle", true);
+    } else if (lineState === LINE_STATE.ARMED) {
+      resetArmedAttemptToWaiting();
+    } else {
+      syncRenderedAimSample();
+    }
   } else {
     syncRenderedAimSample();
   }
@@ -1389,6 +1831,7 @@ function applyConfig() {
 
   buildEnvironment();
   updateScoreDisplay();
+  ensureStraightLineSegmentPool();
   hideStraightLineVisual(true);
   warpKeys();
   applyView();
@@ -1416,7 +1859,7 @@ function fireAtCrosshair() {
   if (!isCorrectTarget) return;
 
   burstConfetti(key);
-  bankStraightLineAttempt();
+  consumeStraightLineForCorrectClick();
   const result = pressLetter(key.dataset.key);
 
   if (!result.correct) return;
@@ -1483,6 +1926,23 @@ document.addEventListener("mousedown", (event) => {
   fireAtCrosshair();
 });
 
+function handleStraightLineInterruption(reason) {
+  if (lineState === LINE_STATE.TRACKING || lineState === LINE_STATE.LANDED) {
+    breakStraightLine(reason, true);
+    return;
+  }
+
+  if (lineState === LINE_STATE.ARMED) {
+    resetArmedAttemptToWaiting();
+    return;
+  }
+
+  // IDLE, WAITING, and BROKEN keep their semantic state. Just clear stale
+  // sampling/timer information so no discontinuity appears on resume.
+  clearStraightLineStateTimers();
+  syncRenderedAimSample();
+}
+
 document.addEventListener("pointerlockchange", () => {
   if (document.pointerLockElement === scene) {
     syncRenderedAimSample();
@@ -1490,25 +1950,17 @@ document.addEventListener("pointerlockchange", () => {
     return;
   }
 
-  if (lineEligible || lineTracking) {
-    beginStraightLineOpportunity();
-  } else {
-    syncRenderedAimSample();
-  }
+  handleStraightLineInterruption("pointer-lock-loss");
 });
 
 window.addEventListener("blur", () => {
-  if (lineEligible || lineTracking) {
-    beginStraightLineOpportunity();
-  } else {
-    syncRenderedAimSample();
-  }
+  handleStraightLineInterruption("window-blur");
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && (lineEligible || lineTracking)) {
-    beginStraightLineOpportunity();
-  } else if (!document.hidden) {
+  if (document.hidden) {
+    handleStraightLineInterruption("tab-hidden");
+  } else {
     syncRenderedAimSample();
   }
 });

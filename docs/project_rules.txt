@@ -202,25 +202,41 @@ CONFIDENCE KEY STATES
 - The immediately following character alone receives both the 25% preview color and `followingPopRatio` preview depth.
 - Repeated letters must preserve hit-flash priority even when the same physical key remains the target.
 
-STRAIGHT-LINE BANKING
-- Straight-line analysis uses the actual rendered camera motion after aim lerping: `cameraYaw` / `cameraPitch`, never raw mouse delta for scoring.
-- Raw mouse movement is only allowed to arm a new target attempt so residual lerp tail from the previous click cannot accidentally begin the next line.
-- Each correct target click creates at most one line attempt for the next target.
-- The first meaningful rendered movement establishes the reference direction.
-- Every subsequent meaningful rendered movement is compared against that original reference direction, not just the previous frame. This prevents a gradual curve from being treated as straight.
-- Movement below `straightLineMinStep` is ignored: it neither adds points nor breaks a line.
-- If direction deviation exceeds `straightLineBreakAngle`, that target's line is broken and locked. It cannot restart until the next correct target click.
-- Broken lines never subtract points. They simply bank zero.
-- Clean line points are accumulated from rendered angular distance and multiplied by `straightLinePointsPerDegree`.
-- Points bank only when the player correctly clicks the current target.
-- The banked total only counts upward. Do not add percentages, grades, timers, accuracy labels, ranks, or judgment language.
-- The first target after page load has no incoming scoring line.
-- At a word boundary, the next line opportunity starts only after the next word appears.
-- Repeated adjacent letters are valid: if no movement occurs between clicks, the second hit banks zero but still advances normally.
-- Toggling aim lerp, losing pointer lock, blurring the window, or hiding the tab invalidates an in-progress unbanked line without affecting the banked score.
-- The visible line uses one reusable element. Do not create a DOM element per frame.
-- The line start is anchored to a world-space point corresponding to the camera orientation at the start of the attempt; its visible screen line is projected from that anchor to the center crosshair.
-- `straightLineEnabled` is the global toggle. Runtime iteration may use `setAimTyperStraightLine(true/false)`.
+STRAIGHT-LINE BANKING / LANDING RESOLUTION
+- Straight-line gameplay uses one authoritative lifecycle state: IDLE, WAITING, ARMED, TRACKING, LANDED, or BROKEN. Do not reintroduce overlapping lifecycle booleans as a second source of truth.
+- The first target after page load has no incoming scoring line and starts IDLE. During the delay between words, the line system is also IDLE until the next word actually appears.
+- Every accepted correct click creates at most one incoming line attempt for the following target. That next target starts WAITING for fresh physical mouse input.
+- Raw `movementX` / `movementY` are used only to detect fresh physical intent and arm WAITING -> ARMED. Raw mouse input must never define score, rendered distance, break angle, settle speed, landing position, or 3D line geometry.
+- Residual rendered lerp motion from the previous click must never start, score, settle, or break the next line. After fresh input arms a lerped attempt, `straightLineArmSkipSamples` meaningful rendered samples are ignored and rendered motion must broadly agree with the new raw-input direction before TRACKING begins. Current default: 1 skipped sample.
+- All actual line analysis uses rendered post-lerp `cameraYaw` / `cameraPitch`.
+- TRACKING compares every meaningful rendered movement direction against the original stroke reference direction, not only the previous frame, so a gradual curve cannot drift around the break threshold.
+- Movement below `straightLineMinStep` is ignored for score/direction analysis. Current default: 0.01 degrees.
+- `straightLineBreakAngle` currently defaults to 15 degrees. Exceeding it breaks and locks the current target's attempt. The invalid movement sample itself must not earn points or extend the line.
+- A stroke must have a genuine moving phase above `straightLineSettleSpeed` before it can resolve as a landing. Slow creep that never exceeds settle speed is not a valid settle. Current settle-speed default: 3 degrees/second.
+- A settle may resolve only after at least `straightLineMinSettleDistance` rendered angular travel. Current default: 0.25 degrees.
+- Settlement requires a short continuous low-speed confirmation period rather than one low-speed frame. `straightLineSettleConfirmMs` currently defaults to 35 ms. It must still resolve if the lerp RAF stops because the visible camera has come to rest.
+- Async settle/idle/landing-exit timers must be attempt-generation safe. A callback from an older target may never mutate a newer target.
+- The first confirmed settle is final: settling while the crosshair is on the immediate required key resolves TRACKING -> LANDED; settling anywhere else resolves TRACKING -> BROKEN.
+- Landing checks use the direct current crosshair hit-test (`aimedKey()` / the same geometry used for clicking), not cached hover styling.
+- Passing over the target while still moving has no special meaning. Only the confirmed endpoint/settle determines LANDED vs BROKEN.
+- LANDED freezes both the score value and the true 3D line start/end geometry. No post-landing motion may add distance, points, or rewrite the completed stroke.
+- Only LANDED may bank points. `straightLineBankMaxSpeed` is obsolete and must not be reintroduced as a second banking gate. Correct clicks from IDLE, WAITING, ARMED, TRACKING, or BROKEN still advance normally but bank zero.
+- While LANDED, leaving the required key beyond `straightLineLandedExitGraceMs` breaks the attempt. Current default: 35 ms. The grace is time-based, not frame-count based.
+- While LANDED, re-accelerating to/above `straightLineResumeBreakSpeed` breaks the attempt even if movement continues in exactly the incoming direction. Current default: 8 degrees/second.
+- While LANDED, meaningful movement above settle speed that changes direction by more than `straightLineBreakAngle` relative to the incoming landing direction also breaks the attempt. Do not perform direction normalization on tiny near-zero movement.
+- LANDED is terminal except for a correct click/bank or BROKEN. BROKEN is terminal for that target until the correct key is clicked; fresh input may not re-arm it.
+- Broken attempts never subtract points. The banked total only counts upward. Do not add percentages, grades, timers, accuracy labels, ranks, or judgment language.
+- Repeated adjacent letters are valid: each correct click creates a fresh target lifecycle. If the same physical key is immediately required again and no new movement occurs, the next click banks zero but still advances normally.
+- Toggling aim lerp, losing pointer lock, blurring the window, or hiding the tab follows lifecycle semantics: IDLE remains IDLE; WAITING remains WAITING; ARMED resets to WAITING; TRACKING or LANDED becomes BROKEN; BROKEN remains BROKEN. Banked score is preserved.
+- `straightLineEnabled` is the global toggle. Enabling it in the middle of an existing target leaves that target IDLE; the next accepted correct click creates the next WAITING opportunity. Runtime iteration may use `setAimTyperStraightLine(true/false)`.
+- Clean line points are rendered angular distance multiplied by `straightLinePointsPerDegree`. Current default: 1 point per rendered degree before display rounding.
+- The visible line is a segmented spherical aim arc made from one preallocated reusable pool of CSS 3D segment elements inside the gameplay world. It must not become a fixed screen-space line.
+- The arc maps rendered yaw/pitch onto a fixed invisible spherical shell using `straightLineWorldDistance` (current default 600 world px). Changing this visual radius must never change score.
+- The arc interpolates linearly in yaw/pitch because gameplay straightness is defined in rendered yaw/pitch space; every intermediate orientation is then mapped through the same fixed-radius shell function. Do not replace this with a generic endpoint great-circle/SLERP path unless gameplay geometry itself changes.
+- TRACKING keeps a fixed start orientation and updates only the last valid end orientation. LANDED freezes both endpoint orientations. BROKEN fades the last-valid/frozen arc rather than extending it through invalid movement.
+- The arc is an idealized endpoint-to-endpoint visualization, not a historical mouse-path trail. Do not store or draw per-frame path history.
+- Arc resolution is visual only. `straightLineArcMaxSegments`, `straightLineArcDegreesPerSegment`, and `straightLineArcSegmentOverlap` may change smoothness/seam handling but must never affect score, break logic, settle logic, or landing validity.
+- Current arc defaults: `straightLineArcMaxSegments: 32`, `straightLineArcDegreesPerSegment: 3`, `straightLineArcSegmentOverlap: 0.75`.
 
 SCORE COUNTER
 - The score is a plain banked-points number below the keyboard.
@@ -233,15 +249,3 @@ FONT
 - `fontFamily` controls the global gameplay font; `scoreFontFamily` can override the counter.
 - Keep `assets/fonts/` present as the project font-assets location.
 - The distributed build does not bundle font binaries; JetBrains Mono is requested through Google Fonts and falls back cleanly when unavailable.
-
-
-STRAIGHT-LINE LANDING / FRESH-INPUT RESET
-- `straightLineBreakAngle` currently defaults to 15 degrees for more natural leniency.
-- `straightLinePointsPerDegree` currently defaults to 1. One point represents one degree of valid rendered angular travel before display rounding.
-- A valid clean line only banks if rendered post-lerp aim speed is at or below `straightLineBankMaxSpeed` at the moment of the correct click. Current default: 8 degrees/second.
-- Clicking the correct target too quickly still advances normally but banks zero points; there is no penalty or failure message.
-- Every correct click puts the next target into a waiting-for-fresh-input state. Residual lerp motion from the previous flick must never start, score, or break the next line.
-- Raw `movementX` / `movementY` are used only to detect fresh physical intent and arm the next attempt. They must never be used for line distance, score, direction-break analysis, bank speed, or line geometry.
-- After fresh input arms a lerped attempt, `straightLineArmSkipSamples` meaningful rendered samples are ignored before the new reference direction is established. Current default: 1.
-- While arming, rendered motion must broadly agree with the new raw-input direction before it can become the line reference; this prevents an opposite/orthogonal residual lerp tail from becoming the next line.
-- Rendered aim speed is measured in degrees/second from `cameraYaw` / `cameraPitch` deltas and settles to zero when rendered movement stops.

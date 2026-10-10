@@ -8,7 +8,7 @@
   --camera-z: 600px;
   --key-pop-duration: 0.25s;
 
-  --inactive-key-color: #1a1a1a;
+  --inactive-key-color: #0d0d0d;
   --future-key-color: #404040;
   --target-key-color: #999999;
   --hover-key-color: #ffffff;
@@ -346,42 +346,34 @@ button {
   display: none;
 }
 
-.straight-line-world-anchor {
+.straight-line-world-layer {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
+  width: 0;
+  height: 0;
+  z-index: 1;
   pointer-events: none;
   transform-style: preserve-3d;
-  will-change: transform;
 }
 
-.straight-line-screen-layer {
-  position: fixed;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 4500;
-}
-
-.straight-line-visual {
-  position: fixed;
+.straight-line-segment {
+  position: absolute;
   left: 0;
   top: 0;
   width: 0;
   height: var(--straight-line-thickness);
-  margin-top: calc(var(--straight-line-thickness) / -2);
   background: var(--straight-line-color);
   opacity: 0;
-  transform-origin: 0 50%;
+  transform-origin: 0 0;
+  transform-style: preserve-3d;
+  backface-visibility: visible;
   pointer-events: none;
   will-change: width, transform, opacity;
   transition: opacity var(--straight-line-fade-duration) linear;
 }
 
-.straight-line-visual.is-broken {
+.straight-line-world-layer.is-broken .straight-line-segment {
   background: var(--straight-line-broken-color);
 }
 
