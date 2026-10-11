@@ -4,7 +4,6 @@ aim_typer project rules
 Project identity
 ----------------
 - Name: aim_typer
-- Current version: 0.0.2
 - Tech: pure HTML, CSS, and JavaScript only.
 - Keep the project simple and easy to run locally by opening index.html.
 - Do not add frameworks, build tools, external libraries, or unnecessary dependencies unless explicitly requested.
@@ -294,3 +293,19 @@ WORD BANK TRANSFER / AIM-LINE CONSUMPTION
 - Broken-line fading remains a separate system using `straightLineFadeDuration`; successful transfer consumption does not use the broken fade.
 - Disabling the straight-line system force-finishes any already-earned completed-word transfer batches before current-word line state is cleared.
 - `wordBankingEnabled: false` preserves immediate banking and does not create bank-transfer batches.
+
+
+SCORE BANK COMPLETION BEAT
+--------------------------
+- The score counter is bold at all times (`font-weight: 700`); boldness is independent of banking animation state.
+- The score rests at 75% brightness by default via `scoreBrightness: 0.75`, while `scoreColor` remains the underlying configurable color.
+- Each individual aim line that finishes normal fixed-rate word-bank consumption triggers exactly one score beat. The trigger belongs to aim-line completion, not word completion and not each numerical increment.
+- At that completion moment, the score flashes to `scoreBankFlashBrightness` (default 1.0 / 100%), moves slightly toward the player by `scoreBankBeatDepth` (default 10 px on positive world Z), and scales up to `scoreBankBeatScale` (default 1.08).
+- The outer score container owns world depth and brightness; an inner score-value span owns scale so scale and depth can use different easing curves without fighting over one CSS transform.
+- The toward-player depth leg uses ease-in over `scoreBankBeatInDuration` (default 0.07 s). The return-to-rest depth leg also uses ease-in over `scoreBankBeatOutDuration` (default 0.10 s).
+- Scale-up uses ease-out over the same in-duration. Scale-down uses standard `ease` over the same out-duration. Peak scale, peak brightness, and maximum forward depth occur at the same moment.
+- The score continues incrementing continuously while each aim line is consumed. The beat is feedback at the exact endpoint and must not pause, slow, or otherwise alter sequential fixed-rate aim-line consumption.
+- Aim-line consumption remains oldest to newest. No extra score beat is added merely because the word or transfer batch finishes; the newest aim line's own completion beat is the final beat.
+- Current score beats reset/restart when a new completion arrives; they do not stack depth or scale yet. Recoil-memory stacking is only an idea until explicitly requested.
+- Score beat feel parameters are CONFIG values: `scoreBrightness`, `scoreBankFlashBrightness`, `scoreBankBeatDepth`, `scoreBankBeatScale`, `scoreBankBeatInDuration`, and `scoreBankBeatOutDuration`.
+- The score bank scale origin can be debugged with `scoreBankBeatOriginVisualizerEnabled`; when enabled, a green dot must mark the exact same origin used by the score scale transform.

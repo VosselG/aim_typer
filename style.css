@@ -30,6 +30,7 @@
   --score-offset-x: 0px;
   --score-offset-y: 90px;
   --score-offset-z: 0px;
+  --score-brightness: 0.75;
 
   --environment-opacity: 0.1;
   --environment-major-opacity: 0.4;
@@ -334,12 +335,42 @@ button {
   color: var(--score-color);
   font-family: var(--score-font-family);
   font-size: var(--score-font-size);
+  font-weight: 700;
   line-height: 1;
   white-space: nowrap;
   user-select: none;
   pointer-events: none;
   transform-style: preserve-3d;
   transform: translate3d(calc(-50% + var(--score-offset-x)), var(--score-offset-y), var(--score-offset-z));
+  filter: brightness(var(--score-brightness));
+}
+
+.score-value {
+  display: inline-block;
+  line-height: 1;
+  transform: scale(1);
+  transform-origin:
+    calc(50% + var(--score-bank-origin-x, 0px))
+    calc(50% + var(--score-bank-origin-y, 0px));
+  will-change: transform;
+}
+
+.score-origin-visualizer {
+  position: absolute;
+  left: calc(50% + var(--score-bank-origin-x, 0px));
+  top: calc(50% + var(--score-bank-origin-y, 0px));
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #00ff00;
+  transform: translate(-50%, -50%);
+  z-index: 10;
+  pointer-events: none;
+  display: none;
+}
+
+.score-origin-visualizer.is-visible {
+  display: block;
 }
 
 .score.is-hidden {

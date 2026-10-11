@@ -1,4 +1,11 @@
-This is where I'll write any and all ideas down, but there's no guarantee that they'll all be fulfilled. Some might not be good after a second look:
+Ideas
 
+This is where I'll write any and all ideas down, but there's no guarantee that they'll all be fulfilled. Some might not be good after a second look.
 
-- keep track of all the hits, and all the misses, and display them as a graph. Seeing the shape of the graph change as accuracy improves might look really cool. Dont punish or anything, just keep track of those things.
+- Hit / miss graph — Keep track of all hits and misses and display them as a graph. Seeing the graph's shape change as accuracy improves could look really cool. Do not punish or judge the player; only record and visualize the data.
+
+- Hover tension — While the crosshair is on the correct target but before clicking, the key could subtly hold farther outward.
+
+- Consumption head — Give the disappearing edge of a consuming aim line a slightly brighter leading point as it travels from the movement start toward the landed endpoint. If this is implemented, the normal aim lines should sit around 75% opacity so the brighter consumption head can visibly stand out.
+
+- Score recoil memory — If several aim lines finish in quick succession, let the score's beat accumulate instead of fully resetting between completions. Apply the stacking to both depth and scale, with a maximum scale/pop limit so repeated completions cannot make the score grow excessively large.

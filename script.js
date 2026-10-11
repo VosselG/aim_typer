@@ -63,9 +63,18 @@ const CONFIG = {
   scoreFontSize: 32,
   scoreFontFamily: "JetBrains Mono",
   scoreOffsetX: 0,
-  scoreOffsetY: 90,
+  scoreOffsetY: 50,
   scoreOffsetZ: 0,
   scoreRounding: 0,
+  scoreBrightness: 0.75,        // 0-1. Resting score brightness.
+  scoreBankFlashBrightness: 1,  // peak brightness when one aim line finishes banking.
+  scoreBankBeatDepth: 10,       // px. Positive Z movement toward the player on each completed aim line.
+  scoreBankBeatScale: 1.2,      // multiplier. Peak score scale on each completed aim line.
+  scoreBankBeatOriginX: 0,      // px. Positive moves the score scale origin right from visual center.
+  scoreBankBeatOriginY: 0,      // px. Positive moves the score scale origin down from visual center.
+  scoreBankBeatOriginVisualizerEnabled: true, // true = show a green dot at the exact scale origin for tuning.
+  scoreBankBeatInDuration: 0.05,// seconds. Depth, brightness, and scale use ease-out toward the peak.
+  scoreBankBeatOutDuration: 0.05,// seconds. Depth, brightness, and scale use ease back to rest.
 
   // Global project font. Google Fonts is loaded in index.html; monospace is the fallback.
   fontFamily: "JetBrains Mono",
@@ -134,6 +143,8 @@ const activeKeyboard = document.getElementById("activeKeyboard");
 const environment = document.getElementById("environment");
 const confettiScreen = document.getElementById("confettiScreen");
 const scoreEl = document.getElementById("score");
+const scoreValueEl = document.getElementById("scoreValue");
+const scoreOriginVisualizerEl = document.getElementById("scoreOriginVisualizer");
 const straightLineWorldLayer = document.getElementById("straightLineWorldLayer");
 let straightLineArcGroups = [];
 let activeArcGroup = null;
@@ -143,6 +154,9 @@ let wordBankTransferFrameId = 0;
 let wordBankTransferGeneration = 0;
 let nextWordBankTransferId = 1;
 let scoreDisplayOverride = null;
+let scoreBankBeatAnimation = null;
+let scoreBankScaleAnimation = null;
+let scoreBankBeatGeneration = 0;
 let appliedWordBankingEnabled = Boolean(CONFIG.wordBankingEnabled);
 
 const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
@@ -678,8 +692,139 @@ function formatScore(value) {
 
 function updateScoreDisplay() {
   const displayValue = scoreDisplayOverride ?? bankedScore;
-  scoreEl.textContent = formatScore(displayValue);
+  scoreValueEl.textContent = formatScore(displayValue);
   scoreEl.classList.toggle("is-hidden", !CONFIG.scoreEnabled);
+  scoreOriginVisualizerEl.classList.toggle(
+    "is-visible",
+    Boolean(CONFIG.scoreBankBeatOriginVisualizerEnabled)
+  );
+}
+
+function scoreTransformAtDepth(depthOffset = 0) {
+  const x = Number(CONFIG.scoreOffsetX) || 0;
+  const y = Number(CONFIG.scoreOffsetY) || 0;
+  const z = (Number(CONFIG.scoreOffsetZ) || 0) + (Number(depthOffset) || 0);
+  return `translate3d(calc(-50% + ${x}px), ${y}px, ${z}px)`;
+}
+
+function scoreBrightnessFilter(value) {
+  return `brightness(${Math.max(0, Number(value) || 0)})`;
+}
+
+function resetScoreBankBeatVisual(cancelAnimation = true) {
+  scoreBankBeatGeneration += 1;
+
+  if (cancelAnimation && scoreBankBeatAnimation) {
+    scoreBankBeatAnimation.cancel();
+  }
+  if (cancelAnimation && scoreBankScaleAnimation) {
+    scoreBankScaleAnimation.cancel();
+  }
+
+  scoreBankBeatAnimation = null;
+  scoreBankScaleAnimation = null;
+  // Remove animation-owned inline properties so CONFIG-driven CSS is the
+  // authoritative resting state again. The outer score owns world depth and
+  // brightness; the inner value owns scale so their easing can differ.
+  scoreEl.style.transform = "";
+  scoreEl.style.filter = "";
+  scoreValueEl.style.transform = "";
+}
+
+function triggerScoreBankBeat() {
+  if (!CONFIG.scoreEnabled) {
+    resetScoreBankBeatVisual(true);
+    return;
+  }
+
+  const inDuration = Math.max(0, Number(CONFIG.scoreBankBeatInDuration) || 0);
+  const outDuration = Math.max(0, Number(CONFIG.scoreBankBeatOutDuration) || 0);
+  const totalDuration = inDuration + outDuration;
+  const restBrightness = clamp(CONFIG.scoreBrightness, 0, 1);
+  const flashBrightness = Math.max(0, Number(CONFIG.scoreBankFlashBrightness) || 0);
+  const beatDepth = Number(CONFIG.scoreBankBeatDepth) || 0;
+  const beatScale = Math.max(0.01, Number(CONFIG.scoreBankBeatScale) || 1);
+
+  resetScoreBankBeatVisual(true);
+
+  if (
+    totalDuration <= 0 ||
+    typeof scoreEl.animate !== "function" ||
+    typeof scoreValueEl.animate !== "function"
+  ) {
+    return;
+  }
+
+  const generation = scoreBankBeatGeneration;
+  const peakOffset = clamp(inDuration / totalDuration, 0, 1);
+  const normalTransform = scoreTransformAtDepth(0);
+  const peakTransform = scoreTransformAtDepth(beatDepth);
+  const restFilter = scoreBrightnessFilter(restBrightness);
+  const flashFilter = scoreBrightnessFilter(flashBrightness);
+
+  scoreBankBeatAnimation = scoreEl.animate(
+    [
+      {
+        transform: normalTransform,
+        filter: restFilter,
+        offset: 0,
+        easing: "ease-out"
+      },
+      {
+        transform: peakTransform,
+        filter: flashFilter,
+        offset: peakOffset,
+        easing: "ease"
+      },
+      {
+        transform: normalTransform,
+        filter: restFilter,
+        offset: 1
+      }
+    ],
+    {
+      duration: totalDuration * 1000,
+      iterations: 1,
+      fill: "none"
+    }
+  );
+
+  scoreBankScaleAnimation = scoreValueEl.animate(
+    [
+      {
+        transform: "scale(1)",
+        offset: 0,
+        easing: "ease-out"
+      },
+      {
+        transform: `scale(${beatScale})`,
+        offset: peakOffset,
+        easing: "ease"
+      },
+      {
+        transform: "scale(1)",
+        offset: 1
+      }
+    ],
+    {
+      duration: totalDuration * 1000,
+      iterations: 1,
+      fill: "none"
+    }
+  );
+
+  scoreBankBeatAnimation.addEventListener("finish", () => {
+    if (generation !== scoreBankBeatGeneration) return;
+    scoreBankBeatAnimation = null;
+    scoreEl.style.transform = "";
+    scoreEl.style.filter = "";
+  }, { once: true });
+
+  scoreBankScaleAnimation.addEventListener("finish", () => {
+    if (generation !== scoreBankBeatGeneration) return;
+    scoreBankScaleAnimation = null;
+    scoreValueEl.style.transform = "";
+  }, { once: true });
 }
 
 function maxWordArcGroupCapacity() {
@@ -1641,6 +1786,33 @@ function computeWordBankTransferScoreOverride() {
   scoreDisplayOverride = bankedScore + partial;
 }
 
+function triggerNewlyCompletedAimLineBeats(batch, previousConsumedDegrees) {
+  if (!batch || !Array.isArray(batch.entries)) return;
+
+  const previous = Math.max(0, Number(previousConsumedDegrees) || 0);
+  const current = Math.max(0, Number(batch.consumedDegrees) || 0);
+  const epsilon = 1e-9;
+
+  batch.entries.forEach((entry) => {
+    if (!entry || entry.bankBeatTriggered) return;
+
+    const lineDegrees = Math.max(0, Number(entry.lineDegrees) || 0);
+    const endDegrees = Math.max(0, Number(entry.consumeStartDegrees) || 0) + lineDegrees;
+
+    // Degenerate aim lines have no meaningful consumption span and therefore
+    // do not create a repeated/ambiguous completion beat.
+    if (lineDegrees <= epsilon) {
+      entry.bankBeatTriggered = true;
+      return;
+    }
+
+    if (previous < endDegrees - epsilon && current >= endDegrees - epsilon) {
+      entry.bankBeatTriggered = true;
+      triggerScoreBankBeat();
+    }
+  });
+}
+
 function renderSequentialWordBankBatch(batch) {
   if (!batch || !Array.isArray(batch.entries)) return;
 
@@ -1723,16 +1895,18 @@ function updateWordBankTransfers(timestamp) {
 
     const consumeRate = Math.max(0, Number(batch.consumeRate) || 0);
     const totalDegrees = Math.max(0, Number(batch.totalDegrees) || 0);
+    const previousConsumedDegrees = Math.max(0, Number(batch.consumedDegrees) || 0);
 
     if (consumeRate <= 0 || totalDegrees <= 1e-9) {
       batch.consumedDegrees = totalDegrees;
     } else {
       batch.consumedDegrees = Math.min(
         totalDegrees,
-        Math.max(0, Number(batch.consumedDegrees) || 0) + consumeRate * deltaSeconds
+        previousConsumedDegrees + consumeRate * deltaSeconds
       );
     }
 
+    triggerNewlyCompletedAimLineBeats(batch, previousConsumedDegrees);
     renderSequentialWordBankBatch(batch);
 
     if (batch.consumedDegrees >= totalDegrees - 1e-9) {
@@ -1824,7 +1998,8 @@ function beginCompletedWordBankTransfer() {
       points: Math.max(0, Number(group.bankPoints) || 0),
       lineDegrees,
       consumeStartDegrees,
-      complete: false
+      complete: false,
+      bankBeatTriggered: false
     };
 
     consumeStartDegrees += lineDegrees;
@@ -2299,6 +2474,10 @@ function applyConfig() {
   const root = document.documentElement;
   const nextWordBankingEnabled = Boolean(CONFIG.wordBankingEnabled);
 
+  // CONFIG owns the resting score position/brightness. Cancel any in-flight
+  // bank beat so reapplication cannot leave stale animated values behind.
+  resetScoreBankBeatVisual(true);
+
   if (appliedWordBankingEnabled && !nextWordBankingEnabled) {
     finishAllWordBankTransfersImmediately();
     if (pendingWordPoints > 0) {
@@ -2352,6 +2531,18 @@ function applyConfig() {
   root.style.setProperty("--score-offset-x", `${Number(CONFIG.scoreOffsetX) || 0}px`);
   root.style.setProperty("--score-offset-y", `${Number(CONFIG.scoreOffsetY) || 0}px`);
   root.style.setProperty("--score-offset-z", `${Number(CONFIG.scoreOffsetZ) || 0}px`);
+  root.style.setProperty(
+    "--score-bank-origin-x",
+    `${Number(CONFIG.scoreBankBeatOriginX) || 0}px`
+  );
+  root.style.setProperty(
+    "--score-bank-origin-y",
+    `${Number(CONFIG.scoreBankBeatOriginY) || 0}px`
+  );
+  root.style.setProperty(
+    "--score-brightness",
+    String(clamp(CONFIG.scoreBrightness, 0, 1))
+  );
 
   root.style.setProperty(
     "--environment-opacity",
