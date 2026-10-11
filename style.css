@@ -357,6 +357,16 @@ button {
   transform-style: preserve-3d;
 }
 
+.straight-line-arc-group {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  transform-style: preserve-3d;
+}
+
 .straight-line-segment {
   position: absolute;
   left: 0;
@@ -373,7 +383,7 @@ button {
   transition: opacity var(--straight-line-fade-duration) linear;
 }
 
-.straight-line-world-layer.is-broken .straight-line-segment {
+.straight-line-arc-group.is-broken .straight-line-segment {
   background: var(--straight-line-broken-color);
 }
 

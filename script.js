@@ -36,6 +36,9 @@ const CONFIG = {
 
   // Straight-line movement / banking.
   straightLineEnabled: true,
+  wordBankingEnabled: true, // true = successful stroke points bank when the current word completes.
+  wordBankTransferDuration: 0.6, // seconds per successful arc. Consumption + score transfer duration.
+  wordBankTransferEasing: "linear", // "linear", "easeIn", "easeOut", or "easeInOut".
   straightLineColor: "#ffffff",
   straightLineBrokenColor: "#555555",
   straightLineThickness: 2,       // px.
@@ -133,8 +136,15 @@ const environment = document.getElementById("environment");
 const confettiScreen = document.getElementById("confettiScreen");
 const scoreEl = document.getElementById("score");
 const straightLineWorldLayer = document.getElementById("straightLineWorldLayer");
-let straightLineSegments = [];
-let straightLineActiveSegmentCount = 0;
+let straightLineArcGroups = [];
+let activeArcGroup = null;
+let committedWordArcs = [];
+let wordBankTransfers = [];
+let wordBankTransferFrameId = 0;
+let wordBankTransferGeneration = 0;
+let nextWordBankTransferId = 1;
+let scoreDisplayOverride = null;
+let appliedWordBankingEnabled = Boolean(CONFIG.wordBankingEnabled);
 
 const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
 const keyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
@@ -165,6 +175,7 @@ const LINE_STATE = Object.freeze({
 });
 
 let bankedScore = 0;
+let pendingWordPoints = 0;
 let lineState = LINE_STATE.IDLE;
 let lineAttemptId = 0;
 let lineReferenceDirX = 0;
@@ -194,7 +205,6 @@ let landedExitTimer = 0;
 let lineArmSkipSamplesRemaining = 0;
 let lineArmRawDirX = 0;
 let lineArmRawDirY = 0;
-let lineFadeTimer = 0;
 let hoveredTargetLetter = null;
 let hoverFrameId = 0;
 let hoverForcePending = false;
@@ -668,65 +678,241 @@ function formatScore(value) {
 }
 
 function updateScoreDisplay() {
-  scoreEl.textContent = formatScore(bankedScore);
+  const displayValue = scoreDisplayOverride ?? bankedScore;
+  scoreEl.textContent = formatScore(displayValue);
   scoreEl.classList.toggle("is-hidden", !CONFIG.scoreEnabled);
 }
 
-function clearLineFadeTimer() {
-  if (!lineFadeTimer) return;
-  window.clearTimeout(lineFadeTimer);
-  lineFadeTimer = 0;
+function applyWordBankTransferEasing(t, easingName) {
+  const progress = clamp(Number(t) || 0, 0, 1);
+
+  switch (String(easingName || "linear")) {
+    case "easeIn":
+      return progress * progress;
+    case "easeOut":
+      return 1 - (1 - progress) * (1 - progress);
+    case "easeInOut":
+      return progress < 0.5
+        ? 2 * progress * progress
+        : 1 - Math.pow(-2 * progress + 2, 2) / 2;
+    case "linear":
+    default:
+      return progress;
+  }
 }
 
-function ensureStraightLineSegmentPool() {
-  const requiredCount = boundedInteger(CONFIG.straightLineArcMaxSegments, 32, 1, 128);
-  if (straightLineSegments.length === requiredCount) return;
+function maxWordArcGroupCapacity() {
+  const maxWordLength = words.reduce((maximum, word) => Math.max(maximum, word.length), 1);
+  return Math.max(1, maxWordLength);
+}
 
-  clearLineFadeTimer();
-  straightLineWorldLayer.innerHTML = "";
-  straightLineSegments = [];
-  straightLineActiveSegmentCount = 0;
-  straightLineWorldLayer.classList.remove("is-broken");
+function clearArcGroupFadeTimer(group) {
+  if (!group || !group.fadeTimer) return;
+  window.clearTimeout(group.fadeTimer);
+  group.fadeTimer = 0;
+}
 
-  for (let index = 0; index < requiredCount; index += 1) {
+function clearArcGroupSegments(group) {
+  if (!group) return;
+  group.segments.forEach((segment) => {
+    segment.style.opacity = "0";
+    segment.style.width = "0px";
+  });
+  group.activeSegmentCount = 0;
+  group.element.classList.remove("is-broken");
+  group.broken = false;
+}
+
+function resetArcGroup(group, release = true) {
+  if (!group) return;
+  clearArcGroupFadeTimer(group);
+  group.visualGeneration += 1;
+  clearArcGroupSegments(group);
+  group.committed = false;
+  group.startYaw = null;
+  group.startPitch = null;
+  group.endYaw = null;
+  group.endPitch = null;
+  group.bankPoints = 0;
+  group.inUse = !release;
+}
+
+function createStraightLineArcGroup(segmentCount) {
+  const element = document.createElement("div");
+  element.className = "straight-line-arc-group";
+  const group = {
+    element,
+    segments: [],
+    activeSegmentCount: 0,
+    inUse: false,
+    committed: false,
+    broken: false,
+    fadeTimer: 0,
+    visualGeneration: 0,
+    startYaw: null,
+    startPitch: null,
+    endYaw: null,
+    endPitch: null,
+    bankPoints: 0
+  };
+
+  for (let index = 0; index < segmentCount; index += 1) {
     const segment = document.createElement("div");
     segment.className = "straight-line-segment";
     segment.style.width = "0px";
     segment.style.opacity = "0";
-    straightLineWorldLayer.appendChild(segment);
-    straightLineSegments.push(segment);
+    element.appendChild(segment);
+    group.segments.push(segment);
+  }
+
+  straightLineWorldLayer.appendChild(element);
+  return group;
+}
+
+function arcGroupHasGeometry(group) {
+  if (!group) return false;
+  return [group.startYaw, group.startPitch, group.endYaw, group.endPitch].every(Number.isFinite);
+}
+
+function snapshotArcGroup(group) {
+  if (!group || !group.inUse) return null;
+  return {
+    committed: Boolean(group.committed),
+    broken: Boolean(group.broken),
+    startYaw: group.startYaw,
+    startPitch: group.startPitch,
+    endYaw: group.endYaw,
+    endPitch: group.endPitch,
+    bankPoints: Math.max(0, Number(group.bankPoints) || 0)
+  };
+}
+
+function ensureStraightLineArcGroupPool() {
+  const requiredGroupCount = maxWordArcGroupCapacity();
+  const requiredSegmentCount = boundedInteger(CONFIG.straightLineArcMaxSegments, 32, 1, 128);
+  const segmentCountMatches = straightLineArcGroups.every(
+    (group) => group.segments.length === requiredSegmentCount
+  );
+
+  // Dynamic growth caused by overlapping completed-word transfers is allowed
+  // to remain in the reusable pool. Only guarantee the baseline word capacity.
+  if (segmentCountMatches && straightLineArcGroups.length >= requiredGroupCount) return;
+
+  // If only the baseline group count is short, grow discretely now without
+  // disturbing any in-use groups. This never runs inside the animation frame.
+  if (segmentCountMatches) {
+    while (straightLineArcGroups.length < requiredGroupCount) {
+      straightLineArcGroups.push(createStraightLineArcGroup(requiredSegmentCount));
+    }
+    return;
+  }
+
+  // Segment-capacity changes require rebuilding every group. Completed-word
+  // transfers are already-earned gameplay results, so finish them exactly
+  // before rebuilding instead of risking stale ownership or lost points.
+  finishAllWordBankTransfersImmediately();
+
+  const activeSnapshot = snapshotArcGroup(activeArcGroup);
+  const committedSnapshots = committedWordArcs
+    .map(snapshotArcGroup)
+    .filter(Boolean);
+
+  straightLineArcGroups.forEach((group) => clearArcGroupFadeTimer(group));
+  straightLineWorldLayer.innerHTML = "";
+  straightLineArcGroups = [];
+  activeArcGroup = null;
+  committedWordArcs = [];
+
+  const rebuiltCount = Math.max(
+    requiredGroupCount,
+    committedSnapshots.length + (activeSnapshot ? 1 : 0)
+  );
+
+  for (let index = 0; index < rebuiltCount; index += 1) {
+    straightLineArcGroups.push(createStraightLineArcGroup(requiredSegmentCount));
+  }
+
+  committedSnapshots.forEach((snapshot) => {
+    const group = acquireFreeArcGroup(false);
+    Object.assign(group, snapshot, { inUse: true, committed: true, broken: false });
+    committedWordArcs.push(group);
+    renderArcGroup(group, false);
+  });
+
+  if (activeSnapshot) {
+    const group = acquireFreeArcGroup(false);
+    Object.assign(group, activeSnapshot, { inUse: true, committed: false });
+    activeArcGroup = group;
+    renderArcGroup(group, Boolean(activeSnapshot.broken));
   }
 }
 
-function resetStraightLineSegmentPool() {
-  straightLineSegments.forEach((segment) => {
-    segment.style.opacity = "0";
-    segment.style.width = "0px";
-  });
-  straightLineActiveSegmentCount = 0;
-  straightLineWorldLayer.classList.remove("is-broken");
+function acquireFreeArcGroup(ensurePool = true) {
+  if (ensurePool) ensureStraightLineArcGroupPool();
+
+  let group = straightLineArcGroups.find((candidate) => !candidate.inUse);
+
+  // Completed-word transfers can overlap the next word. If every preallocated
+  // group is owned, grow the reusable pool once at acquisition time.
+  if (!group) {
+    const segmentCount = boundedInteger(CONFIG.straightLineArcMaxSegments, 32, 1, 128);
+    group = createStraightLineArcGroup(segmentCount);
+    straightLineArcGroups.push(group);
+  }
+
+  resetArcGroup(group, false);
+  return group;
 }
 
-function hideStraightLineVisual(immediate = false, broken = false) {
-  clearLineFadeTimer();
-  ensureStraightLineSegmentPool();
-  straightLineWorldLayer.classList.toggle("is-broken", broken);
+function ensureActiveArcGroup() {
+  if (activeArcGroup?.inUse && !activeArcGroup.committed) return activeArcGroup;
+  activeArcGroup = acquireFreeArcGroup();
+  return activeArcGroup;
+}
 
-  const activeCount = Math.min(straightLineActiveSegmentCount, straightLineSegments.length);
+function releaseArcGroup(group) {
+  if (!group) return;
+  resetArcGroup(group, true);
+}
+
+function releaseActiveArcGroup() {
+  if (!activeArcGroup) return;
+  releaseArcGroup(activeArcGroup);
+  activeArcGroup = null;
+}
+
+function clearCommittedWordArcs() {
+  committedWordArcs.forEach((group) => releaseArcGroup(group));
+  committedWordArcs = [];
+}
+
+function hideArcGroupVisual(group, immediate = false, broken = false) {
+  if (!group) return;
+  clearArcGroupFadeTimer(group);
+  group.broken = Boolean(broken);
+  group.element.classList.toggle("is-broken", group.broken);
+
+  const activeCount = Math.min(group.activeSegmentCount, group.segments.length);
 
   if (immediate || Number(CONFIG.straightLineFadeDuration) <= 0) {
-    resetStraightLineSegmentPool();
+    clearArcGroupSegments(group);
     return;
   }
 
   for (let index = 0; index < activeCount; index += 1) {
-    straightLineSegments[index].style.opacity = "0";
+    group.segments[index].style.opacity = "0";
   }
 
-  lineFadeTimer = window.setTimeout(() => {
-    resetStraightLineSegmentPool();
-    lineFadeTimer = 0;
+  const generation = group.visualGeneration;
+  group.fadeTimer = window.setTimeout(() => {
+    if (generation !== group.visualGeneration) return;
+    clearArcGroupSegments(group);
+    group.fadeTimer = 0;
   }, Math.max(0, Number(CONFIG.straightLineFadeDuration) || 0) * 1000);
+}
+
+function hideStraightLineVisual(immediate = false, broken = false) {
+  hideArcGroupVisual(activeArcGroup, immediate, broken);
 }
 
 function normalizeVector3(vector, fallback = { x: 0, y: 0, z: 1 }) {
@@ -752,7 +938,7 @@ function crossVector3(a, b) {
 }
 
 function aimWorldPointForOrientation(yawDegrees, pitchDegrees) {
-  const radius = Math.max(1, Number(CONFIG.straightLineWorldDistance) || 600);
+  const radius = Math.max(1, Number(CONFIG.straightLineWorldDistance) || 500);
   const yaw = degreesToRadians(yawDegrees);
   const pitch = degreesToRadians(pitchDegrees);
   const cosPitch = Math.cos(pitch);
@@ -791,8 +977,6 @@ function lineFacingBasis(start, end) {
     z: (start.z + end.z) / 2
   };
 
-  // Keep each thin rectangular arc piece facing the player while its local X
-  // axis remains the true 3D direction between neighboring shell samples.
   const toCamera = normalizeVector3({
     x: -midpoint.x,
     y: -midpoint.y,
@@ -852,38 +1036,84 @@ function render3DSegment(element, start, end, overlap = 0) {
   return true;
 }
 
-function renderStraightLineArc(broken = false) {
-  if (!CONFIG.straightLineEnabled || !hasStraightLineGeometry()) return;
+function renderArcGroupRange(group, fromT = 0, toT = 1, broken = false) {
+  if (!group || !group.inUse || !arcGroupHasGeometry(group)) return;
 
-  ensureStraightLineSegmentPool();
-  clearLineFadeTimer();
-  straightLineWorldLayer.classList.toggle("is-broken", broken);
+  clearArcGroupFadeTimer(group);
+  group.visualGeneration += 1;
+  group.broken = Boolean(broken);
+  group.element.classList.toggle("is-broken", group.broken);
 
-  const deltaYaw = lineEndYaw - lineStartYaw;
-  const deltaPitch = lineEndPitch - lineStartPitch;
-  const angularSpan = Math.hypot(deltaYaw, deltaPitch);
+  const safeFrom = clamp(Number(fromT) || 0, 0, 1);
+  const safeTo = clamp(Number(toT) || 0, safeFrom, 1);
+  const fullDeltaYaw = group.endYaw - group.startYaw;
+  const fullDeltaPitch = group.endPitch - group.startPitch;
+  const fullAngularSpan = Math.hypot(fullDeltaYaw, fullDeltaPitch);
+  const rangeFraction = safeTo - safeFrom;
+  const rangeAngularSpan = fullAngularSpan * rangeFraction;
+
+  // Near the end of a consume animation, do not force a one-segment speck.
+  if (rangeFraction <= 1e-6 || rangeAngularSpan <= 1e-4) {
+    clearArcGroupSegments(group);
+    group.broken = Boolean(broken);
+    group.element.classList.toggle("is-broken", group.broken);
+    return;
+  }
+
+  const visibleStartYaw = group.startYaw + fullDeltaYaw * safeFrom;
+  const visibleStartPitch = group.startPitch + fullDeltaPitch * safeFrom;
+  const visibleEndYaw = group.startYaw + fullDeltaYaw * safeTo;
+  const visibleEndPitch = group.startPitch + fullDeltaPitch * safeTo;
+  const deltaYaw = visibleEndYaw - visibleStartYaw;
+  const deltaPitch = visibleEndPitch - visibleStartPitch;
   const degreesPerSegment = Math.max(0.25, Number(CONFIG.straightLineArcDegreesPerSegment) || 3);
-  const maxSegments = straightLineSegments.length;
-  const activeCount = clamp(Math.ceil(angularSpan / degreesPerSegment), 1, maxSegments);
+  const maxSegments = group.segments.length;
+  const activeCount = clamp(Math.ceil(rangeAngularSpan / degreesPerSegment), 1, maxSegments);
   const overlap = Math.max(0, Number(CONFIG.straightLineArcSegmentOverlap) || 0);
 
-  let startPoint = aimWorldPointForOrientation(lineStartYaw, lineStartPitch);
+  let startPoint = aimWorldPointForOrientation(visibleStartYaw, visibleStartPitch);
 
   for (let index = 0; index < activeCount; index += 1) {
-    const t = (index + 1) / activeCount;
-    const yaw = lineStartYaw + deltaYaw * t;
-    const pitch = lineStartPitch + deltaPitch * t;
+    const localT = (index + 1) / activeCount;
+    const yaw = visibleStartYaw + deltaYaw * localT;
+    const pitch = visibleStartPitch + deltaPitch * localT;
     const endPoint = aimWorldPointForOrientation(yaw, pitch);
-    render3DSegment(straightLineSegments[index], startPoint, endPoint, overlap);
+    render3DSegment(group.segments[index], startPoint, endPoint, overlap);
     startPoint = endPoint;
   }
 
-  for (let index = activeCount; index < straightLineSegments.length; index += 1) {
-    straightLineSegments[index].style.opacity = "0";
-    straightLineSegments[index].style.width = "0px";
+  for (let index = activeCount; index < group.segments.length; index += 1) {
+    group.segments[index].style.opacity = "0";
+    group.segments[index].style.width = "0px";
   }
 
-  straightLineActiveSegmentCount = activeCount;
+  group.activeSegmentCount = activeCount;
+}
+
+function renderArcGroup(group, broken = false) {
+  renderArcGroupRange(group, 0, 1, broken);
+}
+
+function renderStraightLineArc(broken = false) {
+  if (!CONFIG.straightLineEnabled || !hasStraightLineGeometry()) return;
+
+  const group = ensureActiveArcGroup();
+  if (!group) return;
+
+  group.startYaw = lineStartYaw;
+  group.startPitch = lineStartPitch;
+  group.endYaw = lineEndYaw;
+  group.endPitch = lineEndPitch;
+  group.committed = false;
+  renderArcGroup(group, broken);
+}
+
+function rerenderCommittedWordArcs() {
+  committedWordArcs.forEach((group) => {
+    if (group.inUse && group.committed && arcGroupHasGeometry(group)) {
+      renderArcGroup(group, false);
+    }
+  });
 }
 
 function updateStraightLineVisual() {
@@ -971,7 +1201,7 @@ function resetStraightLineToIdle() {
   clearStraightLineStateTimers();
   resetStraightLineData();
   lineState = LINE_STATE.IDLE;
-  hideStraightLineVisual(true);
+  releaseActiveArcGroup();
   syncRenderedAimSample();
 }
 
@@ -982,7 +1212,7 @@ function beginStraightLineOpportunity() {
 
   if (!CONFIG.straightLineEnabled) {
     lineState = LINE_STATE.IDLE;
-    hideStraightLineVisual(true);
+    releaseActiveArcGroup();
     syncRenderedAimSample();
     return;
   }
@@ -992,7 +1222,8 @@ function beginStraightLineOpportunity() {
   lineState = LINE_STATE.WAITING;
   lineOriginYaw = cameraYaw;
   lineOriginPitch = cameraPitch;
-  hideStraightLineVisual(true);
+  const group = ensureActiveArcGroup();
+  if (group) hideArcGroupVisual(group, true);
   syncRenderedAimSample();
 }
 
@@ -1006,7 +1237,8 @@ function resetArmedAttemptToWaiting() {
   clearStraightLineStateTimers();
   resetStraightLineData();
   lineState = LINE_STATE.WAITING;
-  hideStraightLineVisual(true);
+  const group = ensureActiveArcGroup();
+  if (group) hideArcGroupVisual(group, true);
   syncRenderedAimSample();
 }
 
@@ -1027,7 +1259,8 @@ function armStraightLineFromFreshInput(event) {
   // a stale direction while the old lerp tail is still dissipating.
   if (lineState === LINE_STATE.ARMED) return;
 
-  hideStraightLineVisual(true);
+  const group = ensureActiveArcGroup();
+  if (group) hideArcGroupVisual(group, true);
   lineState = LINE_STATE.ARMED;
   lineArmSkipSamplesRemaining = CONFIG.aimLerpEnabled
     ? boundedInteger(CONFIG.straightLineArmSkipSamples, 1, 0, 30)
@@ -1363,28 +1596,306 @@ function sampleRenderedAim(timestamp = performance.now()) {
   updateSettleCandidate(now);
 }
 
-function consumeStraightLineForCorrectClick() {
-  let banked = 0;
+function commitLandedStrokeToCurrentWord() {
+  if (!CONFIG.straightLineEnabled || lineState !== LINE_STATE.LANDED) return 0;
 
-  if (CONFIG.straightLineEnabled && lineState === LINE_STATE.LANDED) {
-    banked = Math.max(0, landedLinePoints);
-    bankedScore += banked;
-    updateScoreDisplay();
+  const points = Math.max(0, landedLinePoints);
+  pendingWordPoints += points;
+
+  const group = activeArcGroup;
+  if (group) {
+    clearArcGroupFadeTimer(group);
+    group.startYaw = lineStartYaw;
+    group.startPitch = lineStartPitch;
+    group.endYaw = lineEndYaw;
+    group.endPitch = lineEndPitch;
+    group.bankPoints = points;
+    group.committed = true;
+    group.broken = false;
+    group.element.classList.remove("is-broken");
+    renderArcGroup(group, false);
+    if (!committedWordArcs.includes(group)) committedWordArcs.push(group);
+    activeArcGroup = null;
   }
 
-  // The reusable arc segment pool is disconnected immediately at the click so
-  // it can never overlap the following target's active stroke.
+  return points;
+}
+
+function sequentialWordBankEntryProgress(batch, index) {
+  if (!batch || !Array.isArray(batch.entries) || batch.entries.length === 0) return 1;
+  const scaled = clamp(batch.progress, 0, 1) * batch.entries.length;
+  return clamp(scaled - index, 0, 1);
+}
+
+function wordBankBatchPartialPoints(batch) {
+  if (!batch || !Array.isArray(batch.entries) || batch.entries.length === 0) return 0;
+
+  return batch.entries.reduce((sum, entry, index) => {
+    const entryProgress = sequentialWordBankEntryProgress(batch, index);
+    return sum + Math.max(0, Number(entry.points) || 0) * entryProgress;
+  }, 0);
+}
+
+function computeWordBankTransferScoreOverride() {
+  if (wordBankTransfers.length === 0) {
+    scoreDisplayOverride = null;
+    return;
+  }
+
+  const partial = wordBankTransfers.reduce((sum, batch) => {
+    return sum + wordBankBatchPartialPoints(batch);
+  }, 0);
+
+  scoreDisplayOverride = bankedScore + partial;
+}
+
+function renderSequentialWordBankBatch(batch) {
+  if (!batch || !Array.isArray(batch.entries)) return;
+
+  batch.entries.forEach((entry, index) => {
+    if (!entry || entry.complete || !entry.group) return;
+    const group = entry.group;
+    if (!group.inUse || !arcGroupHasGeometry(group)) return;
+
+    const entryProgress = sequentialWordBankEntryProgress(batch, index);
+    if (entryProgress >= 1 - 1e-9) {
+      releaseArcGroup(group);
+      entry.group = null;
+      entry.complete = true;
+      return;
+    }
+
+    if (entryProgress <= 1e-9) {
+      renderArcGroupRange(group, 0, 1, false);
+      return;
+    }
+
+    renderArcGroupRange(group, entryProgress, 1, false);
+  });
+}
+
+function rerenderWordBankTransferArcs() {
+  wordBankTransfers.forEach((batch) => {
+    renderSequentialWordBankBatch(batch);
+  });
+}
+
+function releaseWordBankTransferBatch(batch) {
+  if (!batch) return;
+  (batch.entries || []).forEach((entry) => {
+    if (entry?.group) releaseArcGroup(entry.group);
+    if (entry) {
+      entry.group = null;
+      entry.complete = true;
+    }
+  });
+  batch.entries = [];
+  batch.complete = true;
+}
+
+function finishAllWordBankTransfersImmediately() {
+  if (wordBankTransferFrameId) {
+    window.cancelAnimationFrame(wordBankTransferFrameId);
+    wordBankTransferFrameId = 0;
+  }
+  wordBankTransferGeneration += 1;
+
+  if (wordBankTransfers.length > 0) {
+    wordBankTransfers.forEach((batch) => {
+      bankedScore += Math.max(0, Number(batch.points) || 0);
+      releaseWordBankTransferBatch(batch);
+    });
+    wordBankTransfers = [];
+  }
+
+  scoreDisplayOverride = null;
+  updateScoreDisplay();
+}
+
+function updateWordBankTransfers(timestamp) {
+  wordBankTransferFrameId = 0;
+  if (wordBankTransfers.length === 0) {
+    scoreDisplayOverride = null;
+    updateScoreDisplay();
+    return;
+  }
+
+  const completedIds = new Set();
+
+  wordBankTransfers.forEach((batch) => {
+    const elapsed = Math.max(0, timestamp - batch.startTime);
+    const entryCount = Math.max(1, batch.entries.length);
+    const arcDurationMs = Math.max(0, Number(batch.arcDurationMs) || 0);
+    const totalDurationMs = arcDurationMs * entryCount;
+    const rawProgress = totalDurationMs <= 0
+      ? 1
+      : clamp(elapsed / totalDurationMs, 0, 1);
+
+    if (rawProgress >= 1 || arcDurationMs <= 0) {
+      batch.progress = 1;
+    } else {
+      const rawSequencePosition = elapsed / arcDurationMs;
+      const currentIndex = Math.min(entryCount - 1, Math.floor(rawSequencePosition));
+      const localRawProgress = clamp(rawSequencePosition - currentIndex, 0, 1);
+      const localEasedProgress = applyWordBankTransferEasing(localRawProgress, batch.easingName);
+      batch.progress = Math.max(
+        batch.progress,
+        (currentIndex + localEasedProgress) / entryCount
+      );
+    }
+
+    renderSequentialWordBankBatch(batch);
+
+    if (rawProgress >= 1) {
+      batch.progress = 1;
+      renderSequentialWordBankBatch(batch);
+      completedIds.add(batch.id);
+    }
+  });
+
+  if (completedIds.size > 0) {
+    const remaining = [];
+
+    wordBankTransfers.forEach((batch) => {
+      if (!completedIds.has(batch.id)) {
+        remaining.push(batch);
+        return;
+      }
+
+      bankedScore += Math.max(0, Number(batch.points) || 0);
+      releaseWordBankTransferBatch(batch);
+    });
+
+    wordBankTransfers = remaining;
+  }
+
+  computeWordBankTransferScoreOverride();
+  updateScoreDisplay();
+
+  if (wordBankTransfers.length > 0) {
+    const generation = wordBankTransferGeneration;
+    wordBankTransferFrameId = window.requestAnimationFrame((nextTimestamp) => {
+      if (generation !== wordBankTransferGeneration) return;
+      updateWordBankTransfers(nextTimestamp);
+    });
+  }
+}
+
+function ensureWordBankTransferLoop() {
+  if (wordBankTransferFrameId || wordBankTransfers.length === 0) return;
+  const generation = wordBankTransferGeneration;
+  wordBankTransferFrameId = window.requestAnimationFrame((timestamp) => {
+    if (generation !== wordBankTransferGeneration) return;
+    updateWordBankTransfers(timestamp);
+  });
+}
+
+function beginCompletedWordBankTransfer() {
+  if (!CONFIG.wordBankingEnabled) return 0;
+
+  const points = Math.max(0, pendingWordPoints);
+  const arcGroups = committedWordArcs.filter((group) => group?.inUse);
+
+  // Detach completed-word ownership immediately so the next word can begin
+  // on the existing schedule while this old word continues banking visually.
+  pendingWordPoints = 0;
+  committedWordArcs = [];
+
+  if (arcGroups.length === 0) {
+    if (points > 0) {
+      bankedScore += points;
+      computeWordBankTransferScoreOverride();
+      updateScoreDisplay();
+    }
+    return points;
+  }
+
+  const arcDurationMs = Math.max(0, Number(CONFIG.wordBankTransferDuration) || 0) * 1000;
+  const easingName = String(CONFIG.wordBankTransferEasing || "linear");
+
+  if (arcDurationMs <= 0) {
+    bankedScore += points;
+    arcGroups.forEach((group) => releaseArcGroup(group));
+    computeWordBankTransferScoreOverride();
+    updateScoreDisplay();
+    return points;
+  }
+
+  const entries = arcGroups.map((group) => ({
+    group,
+    points: Math.max(0, Number(group.bankPoints) || 0),
+    complete: false
+  }));
+
+  // `pendingWordPoints` is still the authoritative completed-word total.
+  // Reconcile any floating-point accumulation difference onto the newest arc
+  // so the sequential partial transfer reaches that exact total with no jump.
+  const entryPointTotal = entries.reduce((sum, entry) => sum + entry.points, 0);
+  const residual = points - entryPointTotal;
+  if (entries.length > 0 && Number.isFinite(residual)) {
+    entries[entries.length - 1].points = Math.max(0, entries[entries.length - 1].points + residual);
+  }
+
+  const batch = {
+    id: nextWordBankTransferId++,
+    entries,
+    points,
+    startTime: performance.now(),
+    arcDurationMs,
+    durationMs: arcDurationMs * entries.length,
+    easingName,
+    progress: 0,
+    complete: false
+  };
+
+  // The oldest arc starts consuming first. All newer arcs stay fully visible
+  // until the batch timeline reaches their sequential phase.
+  renderSequentialWordBankBatch(batch);
+  wordBankTransfers.push(batch);
+  computeWordBankTransferScoreOverride();
+  updateScoreDisplay();
+  ensureWordBankTransferLoop();
+  return points;
+}
+
+function consumeStraightLineForCorrectClick() {
+  let earned = 0;
+
+  if (CONFIG.straightLineEnabled && lineState === LINE_STATE.LANDED) {
+    earned = Math.max(0, landedLinePoints);
+
+    if (CONFIG.wordBankingEnabled) {
+      commitLandedStrokeToCurrentWord();
+    } else {
+      bankedScore += earned;
+      updateScoreDisplay();
+      releaseActiveArcGroup();
+    }
+  } else {
+    releaseActiveArcGroup();
+  }
+
+  // The current gameplay attempt is finished at the accepted click. In word
+  // banking mode, a successful arc has already transferred to committed
+  // visual ownership and therefore remains untouched by this reset.
   lineAttemptId += 1;
   clearStraightLineStateTimers();
   resetStraightLineData();
   lineState = LINE_STATE.IDLE;
-  hideStraightLineVisual(true);
   syncRenderedAimSample();
-  return banked;
+  return earned;
 }
 
 function setAimTyperStraightLine(enabled) {
   CONFIG.straightLineEnabled = Boolean(enabled);
+
+  if (!CONFIG.straightLineEnabled) {
+    // Completed-word transfers contain already-earned points. Resolve them
+    // exactly before clearing current-word line state.
+    finishAllWordBankTransfersImmediately();
+    pendingWordPoints = 0;
+    clearCommittedWordArcs();
+  }
 
   // Enabling mid-target intentionally does not create a free incoming stroke.
   // The next accepted correct click creates the next WAITING opportunity.
@@ -1772,6 +2283,22 @@ function warpKeys() {
 
 function applyConfig() {
   const root = document.documentElement;
+  const nextWordBankingEnabled = Boolean(CONFIG.wordBankingEnabled);
+
+  if (appliedWordBankingEnabled && !nextWordBankingEnabled) {
+    finishAllWordBankTransfersImmediately();
+    if (pendingWordPoints > 0) {
+      bankedScore += pendingWordPoints;
+      pendingWordPoints = 0;
+    }
+    clearCommittedWordArcs();
+    scoreDisplayOverride = null;
+    updateScoreDisplay();
+  } else if (!appliedWordBankingEnabled && nextWordBankingEnabled) {
+    pendingWordPoints = 0;
+    clearCommittedWordArcs();
+  }
+  appliedWordBankingEnabled = nextWordBankingEnabled;
 
   root.style.setProperty("--perspective", `${CONFIG.perspective}px`);
   root.style.setProperty("--camera-z", `${CONFIG.perspective}px`);
@@ -1831,8 +2358,18 @@ function applyConfig() {
 
   buildEnvironment();
   updateScoreDisplay();
-  ensureStraightLineSegmentPool();
-  hideStraightLineVisual(true);
+  ensureStraightLineArcGroupPool();
+  rerenderCommittedWordArcs();
+  rerenderWordBankTransferArcs();
+  if (
+    activeArcGroup &&
+    (lineState === LINE_STATE.TRACKING || lineState === LINE_STATE.LANDED) &&
+    hasStraightLineGeometry()
+  ) {
+    renderStraightLineArc(false);
+  } else if (activeArcGroup) {
+    hideArcGroupVisual(activeArcGroup, true);
+  }
   warpKeys();
   applyView();
   syncRenderedAimSample();
@@ -1865,6 +2402,7 @@ function fireAtCrosshair() {
   if (!result.correct) return;
 
   if (result.completed) {
+    if (CONFIG.wordBankingEnabled) beginCompletedWordBankTransfer();
     // Wait until the next word actually appears before arming the next line.
     startLineOnNextWord = true;
   } else {
@@ -1972,6 +2510,8 @@ window.addEventListener("resize", () => {
   resizeFrameId = window.requestAnimationFrame(() => {
     warpKeys();
     applyView();
+    rerenderCommittedWordArcs();
+    rerenderWordBankTransferArcs();
     updateStraightLineVisual();
     scheduleTargetHoverUpdate(true);
   });
