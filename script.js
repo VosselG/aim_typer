@@ -37,8 +37,7 @@ const CONFIG = {
   // Straight-line movement / banking.
   straightLineEnabled: true,
   wordBankingEnabled: true, // true = successful stroke points bank when the current word completes.
-  wordBankTransferDuration: 0.6, // seconds per successful arc. Consumption + score transfer duration.
-  wordBankTransferEasing: "linear", // "linear", "easeIn", "easeOut", or "easeInOut".
+  wordBankConsumeRate: 30, // aim-line angular degrees consumed per second.
   straightLineColor: "#ffffff",
   straightLineBrokenColor: "#555555",
   straightLineThickness: 2,       // px.
@@ -53,9 +52,9 @@ const CONFIG = {
   straightLinePointsPerDegree: 1,
   straightLineFadeDuration: 0.15, // seconds.
   straightLineWorldDistance: 500, // world px. Radius of the invisible aim shell used only for line rendering.
-  straightLineArcMaxSegments: 32, // maximum reusable 3D pieces used to draw the spherical aim arc.
+  straightLineArcMaxSegments: 32, // maximum reusable 3D pieces used to draw the spherical aim line.
   straightLineArcDegreesPerSegment: 3, // target angular span per visual segment.
-  straightLineArcSegmentOverlap: 0.75, // world px. Tiny overlap that hides seams between arc pieces.
+  straightLineArcSegmentOverlap: 0.75, // world px. Tiny overlap that hides seams between aim-line pieces.
   straightLineLandedExitGraceMs: 35, // ms. Tiny target-edge flicker grace after a valid landing.
 
   // Banked-point counter below the keyboard.
@@ -683,24 +682,6 @@ function updateScoreDisplay() {
   scoreEl.classList.toggle("is-hidden", !CONFIG.scoreEnabled);
 }
 
-function applyWordBankTransferEasing(t, easingName) {
-  const progress = clamp(Number(t) || 0, 0, 1);
-
-  switch (String(easingName || "linear")) {
-    case "easeIn":
-      return progress * progress;
-    case "easeOut":
-      return 1 - (1 - progress) * (1 - progress);
-    case "easeInOut":
-      return progress < 0.5
-        ? 2 * progress * progress
-        : 1 - Math.pow(-2 * progress + 2, 2) / 2;
-    case "linear":
-    default:
-      return progress;
-  }
-}
-
 function maxWordArcGroupCapacity() {
   const maxWordLength = words.reduce((maximum, word) => Math.max(maximum, word.length), 1);
   return Math.max(1, maxWordLength);
@@ -944,7 +925,7 @@ function aimWorldPointForOrientation(yawDegrees, pitchDegrees) {
   const cosPitch = Math.cos(pitch);
 
   // The camera/player pivot for this CSS 3D world is at z = perspective.
-  // Every sampled arc point lies on one fixed-radius shell around that pivot.
+  // Every sampled aim-line point lies on one fixed-radius shell around that pivot.
   return {
     x: radius * cosPitch * Math.sin(yaw),
     y: radius * Math.sin(pitch),
@@ -1623,8 +1604,19 @@ function commitLandedStrokeToCurrentWord() {
 
 function sequentialWordBankEntryProgress(batch, index) {
   if (!batch || !Array.isArray(batch.entries) || batch.entries.length === 0) return 1;
-  const scaled = clamp(batch.progress, 0, 1) * batch.entries.length;
-  return clamp(scaled - index, 0, 1);
+
+  const entry = batch.entries[index];
+  if (!entry) return 1;
+
+  const lengthDegrees = Math.max(0, Number(entry.lineDegrees) || 0);
+  const startDegrees = Math.max(0, Number(entry.consumeStartDegrees) || 0);
+  const consumedDegrees = Math.max(0, Number(batch.consumedDegrees) || 0);
+
+  if (lengthDegrees <= 1e-9) {
+    return consumedDegrees >= startDegrees ? 1 : 0;
+  }
+
+  return clamp((consumedDegrees - startDegrees) / lengthDegrees, 0, 1);
 }
 
 function wordBankBatchPartialPoints(batch) {
@@ -1723,31 +1715,28 @@ function updateWordBankTransfers(timestamp) {
   const completedIds = new Set();
 
   wordBankTransfers.forEach((batch) => {
-    const elapsed = Math.max(0, timestamp - batch.startTime);
-    const entryCount = Math.max(1, batch.entries.length);
-    const arcDurationMs = Math.max(0, Number(batch.arcDurationMs) || 0);
-    const totalDurationMs = arcDurationMs * entryCount;
-    const rawProgress = totalDurationMs <= 0
-      ? 1
-      : clamp(elapsed / totalDurationMs, 0, 1);
+    const previousTimestamp = Number.isFinite(batch.lastTimestamp)
+      ? batch.lastTimestamp
+      : timestamp;
+    const deltaSeconds = Math.max(0, timestamp - previousTimestamp) / 1000;
+    batch.lastTimestamp = timestamp;
 
-    if (rawProgress >= 1 || arcDurationMs <= 0) {
-      batch.progress = 1;
+    const consumeRate = Math.max(0, Number(batch.consumeRate) || 0);
+    const totalDegrees = Math.max(0, Number(batch.totalDegrees) || 0);
+
+    if (consumeRate <= 0 || totalDegrees <= 1e-9) {
+      batch.consumedDegrees = totalDegrees;
     } else {
-      const rawSequencePosition = elapsed / arcDurationMs;
-      const currentIndex = Math.min(entryCount - 1, Math.floor(rawSequencePosition));
-      const localRawProgress = clamp(rawSequencePosition - currentIndex, 0, 1);
-      const localEasedProgress = applyWordBankTransferEasing(localRawProgress, batch.easingName);
-      batch.progress = Math.max(
-        batch.progress,
-        (currentIndex + localEasedProgress) / entryCount
+      batch.consumedDegrees = Math.min(
+        totalDegrees,
+        Math.max(0, Number(batch.consumedDegrees) || 0) + consumeRate * deltaSeconds
       );
     }
 
     renderSequentialWordBankBatch(batch);
 
-    if (rawProgress >= 1) {
-      batch.progress = 1;
+    if (batch.consumedDegrees >= totalDegrees - 1e-9) {
+      batch.consumedDegrees = totalDegrees;
       renderSequentialWordBankBatch(batch);
       completedIds.add(batch.id);
     }
@@ -1794,14 +1783,14 @@ function beginCompletedWordBankTransfer() {
   if (!CONFIG.wordBankingEnabled) return 0;
 
   const points = Math.max(0, pendingWordPoints);
-  const arcGroups = committedWordArcs.filter((group) => group?.inUse);
+  const aimLineGroups = committedWordArcs.filter((group) => group?.inUse);
 
   // Detach completed-word ownership immediately so the next word can begin
   // on the existing schedule while this old word continues banking visually.
   pendingWordPoints = 0;
   committedWordArcs = [];
 
-  if (arcGroups.length === 0) {
+  if (aimLineGroups.length === 0) {
     if (points > 0) {
       bankedScore += points;
       computeWordBankTransferScoreOverride();
@@ -1810,46 +1799,71 @@ function beginCompletedWordBankTransfer() {
     return points;
   }
 
-  const arcDurationMs = Math.max(0, Number(CONFIG.wordBankTransferDuration) || 0) * 1000;
-  const easingName = String(CONFIG.wordBankTransferEasing || "linear");
+  const consumeRate = Math.max(0, Number(CONFIG.wordBankConsumeRate) || 0);
 
-  if (arcDurationMs <= 0) {
+  if (consumeRate <= 0) {
     bankedScore += points;
-    arcGroups.forEach((group) => releaseArcGroup(group));
+    aimLineGroups.forEach((group) => releaseArcGroup(group));
     computeWordBankTransferScoreOverride();
     updateScoreDisplay();
     return points;
   }
 
-  const entries = arcGroups.map((group) => ({
-    group,
-    points: Math.max(0, Number(group.bankPoints) || 0),
-    complete: false
-  }));
+  let consumeStartDegrees = 0;
+  const entries = aimLineGroups.map((group) => {
+    const lineDegrees = Math.max(
+      0,
+      Math.hypot(
+        Number(group.endYaw) - Number(group.startYaw),
+        Number(group.endPitch) - Number(group.startPitch)
+      ) || 0
+    );
+
+    const entry = {
+      group,
+      points: Math.max(0, Number(group.bankPoints) || 0),
+      lineDegrees,
+      consumeStartDegrees,
+      complete: false
+    };
+
+    consumeStartDegrees += lineDegrees;
+    return entry;
+  });
 
   // `pendingWordPoints` is still the authoritative completed-word total.
-  // Reconcile any floating-point accumulation difference onto the newest arc
-  // so the sequential partial transfer reaches that exact total with no jump.
+  // Reconcile any floating-point accumulation difference onto the newest aim
+  // line so the animated score reaches that exact total with no final jump.
   const entryPointTotal = entries.reduce((sum, entry) => sum + entry.points, 0);
   const residual = points - entryPointTotal;
   if (entries.length > 0 && Number.isFinite(residual)) {
     entries[entries.length - 1].points = Math.max(0, entries[entries.length - 1].points + residual);
   }
 
+  const totalDegrees = Math.max(0, consumeStartDegrees);
+
+  if (totalDegrees <= 1e-9) {
+    bankedScore += points;
+    aimLineGroups.forEach((group) => releaseArcGroup(group));
+    computeWordBankTransferScoreOverride();
+    updateScoreDisplay();
+    return points;
+  }
+
+  const now = performance.now();
   const batch = {
     id: nextWordBankTransferId++,
     entries,
     points,
-    startTime: performance.now(),
-    arcDurationMs,
-    durationMs: arcDurationMs * entries.length,
-    easingName,
-    progress: 0,
+    consumeRate,
+    consumedDegrees: 0,
+    totalDegrees,
+    lastTimestamp: now,
     complete: false
   };
 
-  // The oldest arc starts consuming first. All newer arcs stay fully visible
-  // until the batch timeline reaches their sequential phase.
+  // The oldest aim line starts consuming first. Every newer aim line remains
+  // fully visible until the fixed-rate consumed distance reaches its turn.
   renderSequentialWordBankBatch(batch);
   wordBankTransfers.push(batch);
   computeWordBankTransferScoreOverride();
@@ -1876,7 +1890,7 @@ function consumeStraightLineForCorrectClick() {
   }
 
   // The current gameplay attempt is finished at the accepted click. In word
-  // banking mode, a successful arc has already transferred to committed
+  // banking mode, a successful aim line has already transferred to committed
   // visual ownership and therefore remains untouched by this reset.
   lineAttemptId += 1;
   clearStraightLineStateTimers();

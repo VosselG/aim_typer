@@ -250,45 +250,47 @@ FONT
 - Keep `assets/fonts/` present as the project font-assets location.
 - The distributed build does not bundle font binaries; JetBrains Mono is requested through Google Fonts and falls back cleanly when unavailable.
 
-WORD-LEVEL BANKING / PERSISTENT SUCCESSFUL ARCS
-------------------------------------------------
+WORD-LEVEL BANKING / PERSISTENT SUCCESSFUL AIM LINES
+-----------------------------------------------------
 - `wordBankingEnabled` controls word-level banking and defaults to `true`.
 - When word banking is enabled, a LANDED stroke only contributes after the required target is correctly clicked; its full-precision `landedLinePoints` are added to `pendingWordPoints`, not directly to the permanent score.
 - `pendingWordPoints` is internal current-word state. Do not display it unless explicitly requested. During an active completed-word transfer, the existing score number may temporarily show permanent banked points plus that transfer's animated partial contribution; no second counter is added.
-- Successfully LANDED-and-clicked arcs remain frozen in the shared 3D world at the full normal `straightLineColor` / `straightLineOpacity` until the current word completes. Do not dim, recolor, offset, label, or otherwise distinguish older committed arcs.
-- Committed arcs are visual-only after their points enter `pendingWordPoints`; they never participate in hit testing, break logic, landing logic, or scoring again.
-- Broken strokes, early correct clicks, wrong clicks, focus/pointer-lock interruptions, or aim-lerp interruptions must not erase earlier pending points or earlier committed successful arcs from the same word.
-- Broken/unsuccessful strokes never become committed arcs and continue to contribute zero under the existing stroke rules.
-- Word completion detaches the completed word's `pendingWordPoints` and committed successful arcs into an independent bank-transfer batch exactly once. Current-word pending/committed containers reset immediately so the next word keeps its existing timing.
+- Successfully LANDED-and-clicked aim lines remain frozen in the shared 3D world at the full normal `straightLineColor` / `straightLineOpacity` until the current word completes. Do not dim, recolor, offset, label, or otherwise distinguish older committed aim lines.
+- Committed aim lines are visual-only after their points enter `pendingWordPoints`; they never participate in hit testing, break logic, landing logic, or scoring again.
+- Broken strokes, early correct clicks, wrong clicks, focus/pointer-lock interruptions, or aim-lerp interruptions must not erase earlier pending points or earlier committed successful aim lines from the same word.
+- Broken/unsuccessful strokes never become committed aim lines and continue to contribute zero under the existing stroke rules.
+- Word completion detaches the completed word's `pendingWordPoints` and committed successful aim lines into an independent bank-transfer batch exactly once. Current-word pending/committed containers reset immediately so the next word keeps its existing timing.
 - The final successful stroke enters pending word state before the completed word is finalized, so it is included exactly once in the word total.
-- When `wordBankingEnabled` is `false`, preserve immediate banking: a LANDED correct click adds its points directly to `bankedScore` and its successful arc clears immediately.
-- The existing cross-word incoming first-letter opportunity remains unchanged. A successful incoming stroke to the first letter of a new word belongs to that new word's pending score and committed arcs. The first target on initial page load still has no incoming stroke.
-- Multiple visible arcs use independent reusable arc groups under the existing `#straightLineWorldLayer` inside the one authoritative `#world`. Do not create separate camera/world transforms per arc.
-- Arc-group baseline capacity derives from the maximum current word length rather than a hardcoded word length. The reusable pool may grow beyond that baseline when completed-word transfers overlap new-word geometry, but growth happens only at discrete group acquisition, never inside animation frames.
-- Only the current active arc group updates continuously during rendered aim movement. Committed groups remain frozen and require no ordinary per-frame geometry updates.
-- Broken styling, opacity fades, timers, and visual generations are scoped to the affected arc group so a broken current stroke cannot recolor or fade committed siblings.
+- When `wordBankingEnabled` is `false`, preserve immediate banking: a LANDED correct click adds its points directly to `bankedScore` and its successful aim line clears immediately.
+- The existing cross-word incoming first-letter opportunity remains unchanged. A successful incoming stroke to the first letter of a new word belongs to that new word's pending score and committed aim lines. The first target on initial page load still has no incoming stroke.
+- Multiple visible aim lines use independent reusable geometry groups under the existing `#straightLineWorldLayer` inside the one authoritative `#world`. Do not create separate camera/world transforms per aim line.
+- Geometry-group baseline capacity derives from the maximum current word length rather than a hardcoded word length. The reusable pool may grow beyond that baseline when completed-word transfers overlap new-word geometry, but growth happens only at discrete group acquisition, never inside animation frames.
+- Only the current active aim-line group updates continuously during rendered aim movement. Committed groups remain frozen and require no ordinary per-frame geometry updates.
+- Broken styling, opacity fades, timers, and visual generations are scoped to the affected group so a broken current stroke cannot recolor or fade committed siblings.
 - Accepted correct clicks cancel/release unfinished broken visual state before that group can be reused; stale fade callbacks must never hide a newly reused group.
-- Disabling the straight-line system globally clears the current active arc, current-word committed arcs, and pending word points while preserving already banked score.
-- Current visual line shell default: `straightLineWorldDistance: 500`. Changing it remains visual-only and must never alter scoring.
+- Disabling the straight-line system globally clears the current active aim line, current-word committed aim lines, and pending word points while preserving already banked score.
+- Current visual aim-line shell default: `straightLineWorldDistance: 500`. Changing it remains visual-only and must never alter scoring.
 
 
 
-WORD BANK TRANSFER / ARC CONSUMPTION
-------------------------------------
-- Completed-word successful arcs do not disappear instantly. They are directionally consumed from each frozen movement start toward its frozen landed end.
-- Consumption renders only the remaining normalized sub-range of the existing spherical yaw/pitch arc; it is not a whole-line opacity fade and does not mutate the frozen source start/end orientations.
-- `wordBankTransferDuration` controls each successful arc's consume/count-up duration in seconds. Current default: 0.6. `wordBankTransferEasing` applies to that current arc's local progress; supported values are `linear`, `easeIn`, `easeOut`, and `easeInOut`, with unknown values falling back to linear.
-- Each completed word owns an independent transfer batch containing that word's exact pending points and successful arc groups. Transfer ownership is separate from the new current word.
+WORD BANK TRANSFER / AIM-LINE CONSUMPTION
+-----------------------------------------
+- Completed-word successful aim lines do not disappear instantly. They are directionally consumed from each frozen movement start toward its frozen landed end.
+- Consumption renders only the remaining normalized sub-range of the existing spherical yaw/pitch aim line; it is not a whole-line opacity fade and does not mutate the frozen source start/end orientations.
+- Consumption uses a fixed configured rate: `wordBankConsumeRate` aim-line angular degrees per second. Current default: 30.
+- A line's consume duration is derived from its angular length divided by `wordBankConsumeRate`; longer aim lines therefore take proportionally longer than shorter aim lines.
+- Do not use a fixed duration per aim line and do not apply easing to successful aim-line consumption. The frame delta is used only to advance the fixed rate consistently across refresh rates.
+- Each completed word owns an independent transfer batch containing that word's exact pending points and successful aim-line groups. Transfer ownership is separate from the new current word.
 - The existing `nextWordDelayMs` timing is unchanged. Transfer animation runs in parallel and must never delay `nextWord()` or the cross-word first-letter opportunity.
-- Successful arcs from one completed word consume sequentially in commit order, oldest to newest. Only one arc in that completed-word batch is partially consuming at a time; newer arcs remain fully visible at normal line brightness until their turn. Each arc still consumes in its own original start-to-end direction.
-- Each committed successful arc stores its exact full-precision `bankPoints` when clicked. Sequential score transfer uses those exact per-arc values rather than deriving points from visual geometry.
-- `wordBankTransferDuration` remains the consume/count-up duration for one successful arc. Sequential mode gives every stored arc that full duration, so a completed word's total transfer time is `wordBankTransferDuration × successful arc count`. `wordBankTransferEasing` applies to each current arc's local consume interval.
-- During a sequential transfer, the visible score contribution equals all fully consumed arc points plus the current arc's exact points multiplied by its local consume progress. Permanent `bankedScore` still receives the completed word's exact total once, only when the batch finishes.
-- The visible score during active transfers equals permanent `bankedScore` plus the sum of each active batch's sequential partial contribution: all fully consumed arc points plus the current arc's exact points times its local eased consume progress. No second score counter is added.
+- Successful aim lines from one completed word consume sequentially in commit order, oldest to newest. Only one aim line in that completed-word batch is partially consuming at a time; newer aim lines remain fully visible at normal line brightness until their turn. Each aim line still consumes in its own original start-to-end direction.
+- Each committed successful aim line stores its exact full-precision `bankPoints` when clicked. Sequential score transfer uses those exact per-line values rather than deriving points from visual geometry.
+- Each transfer entry also stores its frozen aim-line angular length and cumulative consume-start distance. Batch progress is tracked as accumulated consumed angular distance, not normalized elapsed duration.
+- During a sequential transfer, the visible score contribution equals all fully consumed aim-line points plus the current aim line's exact points multiplied by its consumed fraction. Permanent `bankedScore` still receives the completed word's exact total once, only when the batch finishes.
+- The visible score during active transfers equals permanent `bankedScore` plus the sum of each active batch's sequential partial contribution. No second score counter is added.
 - Permanent `bankedScore` receives each batch's exact full-precision points once, only when that batch completes. Display rounding remains controlled by `scoreRounding`.
-- Multiple completed-word transfers may overlap. Their arc groups and score contributions remain independently owned, and the displayed score must never move backward when a batch finishes.
-- Arc-group capacity may grow on demand at discrete acquisition time when outgoing transfer geometry overlaps the next word. No DOM nodes may be created inside the transfer RAF loop.
-- Resize / normal CONFIG re-rendering preserves each transfer's current progress; already-consumed geometry must never regrow. If segment-capacity changes require a pool rebuild, active completed-word transfers are force-finished exactly first so no earned points are lost.
+- Multiple completed-word transfers may overlap. Their geometry groups and score contributions remain independently owned, and the displayed score must never move backward when a batch finishes.
+- Geometry-group capacity may grow on demand at discrete acquisition time when outgoing transfer geometry overlaps the next word. No DOM nodes may be created inside the transfer RAF loop.
+- Resize / normal CONFIG re-rendering preserves each transfer's current consumed distance; already-consumed geometry must never regrow. If segment-capacity changes require a pool rebuild, active completed-word transfers are force-finished exactly first so no earned points are lost.
 - Broken-line fading remains a separate system using `straightLineFadeDuration`; successful transfer consumption does not use the broken fade.
 - Disabling the straight-line system force-finishes any already-earned completed-word transfer batches before current-word line state is cleared.
 - `wordBankingEnabled: false` preserves immediate banking and does not create bank-transfer batches.
