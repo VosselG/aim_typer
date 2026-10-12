@@ -72,7 +72,7 @@ const CONFIG = {
   scoreBankBeatScale: 1.2,      // multiplier. Peak score scale on each completed aim line.
   scoreBankBeatOriginX: 0,      // px. Positive moves the score scale origin right from visual center.
   scoreBankBeatOriginY: 0,      // px. Positive moves the score scale origin down from visual center.
-  scoreBankBeatOriginVisualizerEnabled: true, // true = show a green dot at the exact scale origin for tuning.
+  scoreBankBeatOriginVisualizerEnabled: false, // true = show a green dot at the exact scale origin for tuning.
   scoreBankBeatInDuration: 0.05,// seconds. Depth, brightness, and scale use ease-out toward the peak.
   scoreBankBeatOutDuration: 0.05,// seconds. Depth, brightness, and scale use ease back to rest.
 
