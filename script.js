@@ -44,7 +44,7 @@ const CONFIG = {
   straightLineOpacity: 1.0,       // 0-1.
   straightLineBreakAngle: 15,     // degrees from the initial rendered movement direction.
   straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
-  straightLineSettleSpeed: 3,     // deg/s. Falling to/below this can resolve the single movement burst.
+  straightLineSettleSpeed: 6,     // deg/s. Falling to/below this can resolve the single movement burst.
   straightLineSettleConfirmMs: 35, // ms. Confirms low-speed target landings and final rendered full stops.
   straightLineResumeBreakSpeed: 8,// deg/s. Re-accelerating to/above this after settling breaks the line.
   straightLineMinSettleDistance: 0.25, // degrees. Prevents near-zero movement from settling/banking.
