@@ -213,11 +213,13 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - `straightLineBreakAngle` currently defaults to 15 degrees. Exceeding it breaks and locks the current target's attempt. The invalid movement sample itself must not earn points or extend the line.
 - A stroke must have a genuine moving phase above `straightLineSettleSpeed` before it can resolve as a landing. Slow creep that never exceeds settle speed is not a valid settle. Current settle-speed default: 3 degrees/second.
 - A settle may resolve only after at least `straightLineMinSettleDistance` rendered angular travel. Current default: 0.25 degrees.
-- Settlement requires a short continuous low-speed confirmation period rather than one low-speed frame. `straightLineSettleConfirmMs` currently defaults to 35 ms. It must still resolve if the lerp RAF stops because the visible camera has come to rest.
+- `straightLineSettleConfirmMs` currently defaults to 35 ms. It confirms low-speed target landings and also the no-rendered-motion window used to confirm a final full stop.
 - Async settle/idle/landing-exit timers must be attempt-generation safe. A callback from an older target may never mutate a newer target.
-- The first confirmed settle is final: settling while the crosshair is on the immediate required key resolves TRACKING -> LANDED; settling anywhere else resolves TRACKING -> BROKEN.
-- Landing checks use the direct current crosshair hit-test (`aimedKey()` / the same geometry used for clicking), not cached hover styling.
-- Passing over the target while still moving has no special meaning. Only the confirmed endpoint/settle determines LANDED vs BROKEN.
+- A confirmed low-speed settle may resolve TRACKING -> LANDED when the crosshair is already on the immediate required key. If the crosshair is still off-target, low speed alone must not resolve BROKEN; the attempt remains TRACKING while rendered motion continues.
+- Off-target endpoint failure requires confirmed rendered full stop: no further rendered aim movement sample for `straightLineSettleConfirmMs`. At that point, a direct target hit-test resolves LANDED if on target or BROKEN if still off-target.
+- Every nonzero rendered TRACKING sample resets the full-stop confirmation timer, including movement below `straightLineMinStep`. Below-min-step movement still earns no score and does not participate in direction-break analysis.
+- Landing/final-stop checks use the direct current crosshair hit-test (`aimedKey()` / the same geometry used for clicking), not cached hover styling.
+- Passing over the target at ordinary movement speed has no special meaning. Landing occurs only after the existing confirmed low-speed target settle or the confirmed final full-stop endpoint check.
 - LANDED freezes both the score value and the true 3D line start/end geometry. No post-landing motion may add distance, points, or rewrite the completed stroke.
 - Only LANDED may bank points. `straightLineBankMaxSpeed` is obsolete and must not be reintroduced as a second banking gate. Correct clicks from IDLE, WAITING, ARMED, TRACKING, or BROKEN still advance normally but bank zero.
 - While LANDED, leaving the required key beyond `straightLineLandedExitGraceMs` breaks the attempt. Current default: 35 ms. The grace is time-based, not frame-count based.

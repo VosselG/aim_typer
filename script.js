@@ -45,7 +45,7 @@ const CONFIG = {
   straightLineBreakAngle: 15,     // degrees from the initial rendered movement direction.
   straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
   straightLineSettleSpeed: 3,     // deg/s. Falling to/below this can resolve the single movement burst.
-  straightLineSettleConfirmMs: 35, // ms. Low speed must remain confirmed before the stroke resolves.
+  straightLineSettleConfirmMs: 35, // ms. Confirms low-speed target landings and final rendered full stops.
   straightLineResumeBreakSpeed: 8,// deg/s. Re-accelerating to/above this after settling breaks the line.
   straightLineMinSettleDistance: 0.25, // degrees. Prevents near-zero movement from settling/banking.
   straightLineArmSkipSamples: 1,  // meaningful rendered samples ignored after fresh raw input arms a new attempt.
@@ -72,7 +72,7 @@ const CONFIG = {
   scoreBankBeatScale: 1.2,      // multiplier. Peak score scale on each completed aim line.
   scoreBankBeatOriginX: 0,      // px. Positive moves the score scale origin right from visual center.
   scoreBankBeatOriginY: 0,      // px. Positive moves the score scale origin down from visual center.
-  scoreBankBeatOriginVisualizerEnabled: false, // true = show a green dot at the exact scale origin for tuning.
+  scoreBankBeatOriginVisualizerEnabled: true, // true = show a green dot at the exact scale origin for tuning.
   scoreBankBeatInDuration: 0.05,// seconds. Depth, brightness, and scale use ease-out toward the peak.
   scoreBankBeatOutDuration: 0.05,// seconds. Depth, brightness, and scale use ease back to rest.
 
@@ -1462,21 +1462,41 @@ function canResolveStraightLineSettle() {
   );
 }
 
-function resolveStraightLineSettle(attemptId = lineAttemptId, timestamp = performance.now()) {
+function resolveStraightLineLowSpeedSettle(
+  attemptId = lineAttemptId,
+  timestamp = performance.now()
+) {
   if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return false;
   if (!canResolveStraightLineSettle()) return false;
 
-  clearSettleCandidateTimer();
-  clearRenderedAimIdleTimer();
+  // Low speed is enough to accept a landing once the crosshair is already on
+  // the required key, but it is no longer enough to declare an off-target
+  // miss. Residual rendered movement may still carry the cursor onto the key.
+  if (!isAimedAtRequiredTarget()) return false;
 
-  // Capture the actual rendered endpoint at the confirmed end of the stroke.
-  lineEndYaw = cameraYaw;
-  lineEndPitch = cameraPitch;
-  renderStraightLineArc(false);
+  return landStraightLine(timestamp);
+}
+
+function resolveStraightLineFullStop(
+  attemptId = lineAttemptId,
+  timestamp = performance.now()
+) {
+  if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return false;
+  if (!canResolveStraightLineSettle()) return false;
 
   if (isAimedAtRequiredTarget()) {
     return landStraightLine(timestamp);
   }
+
+  clearSettleCandidateTimer();
+  clearRenderedAimIdleTimer();
+
+  // Full rendered stillness makes the current camera orientation the actual
+  // endpoint. Tiny below-min-step tail movement can therefore finish before
+  // an off-target attempt is finally declared broken.
+  lineEndYaw = cameraYaw;
+  lineEndPitch = cameraPitch;
+  renderStraightLineArc(false);
 
   breakStraightLine("settled-off-target", true);
   return true;
@@ -1508,14 +1528,14 @@ function updateSettleCandidate(timestamp = performance.now()) {
   const confirmMs = Math.max(0, Number(CONFIG.straightLineSettleConfirmMs) || 0);
 
   if (confirmMs <= 0) {
-    resolveStraightLineSettle(attemptId, timestamp);
+    resolveStraightLineLowSpeedSettle(attemptId, timestamp);
     return;
   }
 
   settleCandidateTimer = window.setTimeout(() => {
     settleCandidateTimer = 0;
     if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return;
-    resolveStraightLineSettle(attemptId, performance.now());
+    resolveStraightLineLowSpeedSettle(attemptId, performance.now());
   }, confirmMs);
 }
 
@@ -1530,11 +1550,11 @@ function scheduleRenderedAimIdleCheck() {
     renderedAimIdleTimer = 0;
     if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return;
 
-    // If no rendered sample arrived for the confirmation window, the visible
-    // camera has stopped. Resolve that stationary period even though RAF may
-    // have ended and no explicit zero-speed frame will arrive.
+    // If no rendered movement sample arrived for the confirmation window,
+    // the visible camera is fully still. Only this confirmed full stop may
+    // turn an off-target slowing stroke into BROKEN.
     renderedAimSpeed = 0;
-    resolveStraightLineSettle(attemptId, performance.now());
+    resolveStraightLineFullStop(attemptId, performance.now());
   }, confirmMs);
 }
 
@@ -1625,6 +1645,13 @@ function sampleRenderedAim(timestamp = performance.now()) {
   }
 
   if (lineState !== LINE_STATE.ARMED && lineState !== LINE_STATE.TRACKING) return;
+
+  // Any actual rendered motion means the cursor is not fully still, even if
+  // that motion is too small to count for score/direction analysis. Reset the
+  // full-stop confirmation before the min-step early return.
+  if (lineState === LINE_STATE.TRACKING && magnitude > 0) {
+    scheduleRenderedAimIdleCheck();
+  }
 
   const minStep = Math.max(0, Number(CONFIG.straightLineMinStep) || 0);
   if (magnitude < minStep) {
@@ -1718,7 +1745,6 @@ function sampleRenderedAim(timestamp = performance.now()) {
   if (renderedAimSpeed > settleSpeed) lineHasBeenAboveSettleSpeed = true;
 
   renderStraightLineArc(false);
-  scheduleRenderedAimIdleCheck();
   updateSettleCandidate(now);
 }
 
