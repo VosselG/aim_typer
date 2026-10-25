@@ -202,16 +202,24 @@ CONFIDENCE KEY STATES
 - Repeated letters must preserve hit-flash priority even when the same physical key remains the target.
 
 STRAIGHT-LINE BANKING / LANDING RESOLUTION
-- Straight-line gameplay uses one authoritative lifecycle state: IDLE, WAITING, ARMED, TRACKING, LANDED, or BROKEN. Do not reintroduce overlapping lifecycle booleans as a second source of truth.
+- Straight-line gameplay uses one authoritative lifecycle state: IDLE, WAITING, ARMED, DEPARTURE, TRACKING, LANDED, or BROKEN. Do not reintroduce overlapping lifecycle booleans as a second source of truth.
+- Every aim-line opportunity stores the exact previously clicked key as its departure key. The aim line is defined as the qualifying outgoing movement that leaves that key toward the next target.
+- WAITING still requires fresh physical mouse input. ARMED still protects against residual post-click lerp motion. After trusted rendered intent exists, DEPARTURE ignores all movement while the crosshair remains on the departure key.
+- Movement while still on the departure key is preparation only: it contributes no aim-line distance, points, direction reference, settle distance, or visible line geometry.
+- The first trusted rendered sample outside the departure key performs a one-time initial-flick speed check using `straightLineStartSpeed` in rendered angular degrees/second. Current default: 40 degrees/second.
+- If that first outgoing key-exit sample is slower than `straightLineStartSpeed`, the attempt becomes BROKEN silently: no grey broken line is shown, later acceleration cannot revive the attempt, and the correct target may still be clicked normally for zero line points.
+- If the exit qualifies, TRACKING begins with the visual/scoring start at the first outside-key rendered orientation. The boundary-crossing sample establishes the outgoing direction but contributes no scored distance, so visible aim-line geometry never extends through the interior of the departure key.
+- A new opportunity is valid only while the crosshair still occupies its stored departure key. If the next word appears after the crosshair has already left the previous key, that incoming opportunity is silently unavailable rather than reconstructed from open space.
+- Repeated-letter transitions follow the same rule: a scored aim line from a key back to the same physical key requires leaving it with a qualifying exit and returning; an immediate repeated click still advances normally for zero line points.
 - The first target after page load has no incoming scoring line and starts IDLE. During the delay between words, the line system is also IDLE until the next word actually appears.
 - Every accepted correct click creates at most one incoming line attempt for the following target. That next target starts WAITING for fresh physical mouse input.
 - Raw `movementX` / `movementY` are used only to detect fresh physical intent and arm WAITING -> ARMED. Raw mouse input must never define score, rendered distance, break angle, settle speed, landing position, or 3D line geometry.
-- Residual rendered lerp motion from the previous click must never start, score, settle, or break the next line. After fresh input arms a lerped attempt, `straightLineArmSkipSamples` meaningful rendered samples are ignored and rendered motion must broadly agree with the new raw-input direction before TRACKING begins. Current default: 1 skipped sample.
+- Residual rendered lerp motion from the previous click must never start, score, settle, or break the next line. After fresh input arms a lerped attempt, `straightLineArmSkipSamples` meaningful rendered samples may be ignored while the crosshair remains inside the departure key, and rendered motion must broadly agree with the new raw-input direction before departure/tracking can proceed. If the key boundary is crossed while rendered motion disagrees with fresh input, the opportunity silently fails instead of reconstructing a later start. Current default: 1 skipped sample.
 - All actual line analysis uses rendered post-lerp `cameraYaw` / `cameraPitch`.
 - TRACKING compares every meaningful rendered movement direction against the original stroke reference direction, not only the previous frame, so a gradual curve cannot drift around the break threshold.
 - Movement below `straightLineMinStep` is ignored for score/direction analysis. Current default: 0.01 degrees.
 - `straightLineBreakAngle` currently defaults to 15 degrees. Exceeding it breaks and locks the current target's attempt. The invalid movement sample itself must not earn points or extend the line.
-- A stroke must have a genuine moving phase above `straightLineSettleSpeed` before it can resolve as a landing. Slow creep that never exceeds settle speed is not a valid settle. Current settle-speed default: 3 degrees/second.
+- A stroke must have a genuine moving phase above `straightLineSettleSpeed` before it can resolve as a landing. Slow creep that never exceeds settle speed is not a valid settle. Current settle-speed default: 6 degrees/second.
 - A settle may resolve only after at least `straightLineMinSettleDistance` rendered angular travel. Current default: 0.25 degrees.
 - `straightLineSettleConfirmMs` currently defaults to 35 ms. It confirms low-speed target landings and also the no-rendered-motion window used to confirm a final full stop.
 - Async settle/idle/landing-exit timers must be attempt-generation safe. A callback from an older target may never mutate a newer target.
@@ -221,23 +229,23 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - Landing/final-stop checks use the direct current crosshair hit-test (`aimedKey()` / the same geometry used for clicking), not cached hover styling.
 - Passing over the target at ordinary movement speed has no special meaning. Landing occurs only after the existing confirmed low-speed target settle or the confirmed final full-stop endpoint check.
 - LANDED freezes both the score value and the true 3D line start/end geometry. No post-landing motion may add distance, points, or rewrite the completed stroke.
-- Only LANDED may bank points. `straightLineBankMaxSpeed` is obsolete and must not be reintroduced as a second banking gate. Correct clicks from IDLE, WAITING, ARMED, TRACKING, or BROKEN still advance normally but bank zero.
+- Only LANDED may bank points. `straightLineBankMaxSpeed` is obsolete and must not be reintroduced as a second banking gate. Correct clicks from IDLE, WAITING, ARMED, DEPARTURE, TRACKING, or BROKEN still advance normally but bank zero.
 - While LANDED, leaving the required key beyond `straightLineLandedExitGraceMs` breaks the attempt. Current default: 35 ms. The grace is time-based, not frame-count based.
 - While LANDED, re-accelerating to/above `straightLineResumeBreakSpeed` breaks the attempt even if movement continues in exactly the incoming direction. Current default: 8 degrees/second.
 - While LANDED, meaningful movement above settle speed that changes direction by more than `straightLineBreakAngle` relative to the incoming landing direction also breaks the attempt. Do not perform direction normalization on tiny near-zero movement.
 - LANDED is terminal except for a correct click/bank or BROKEN. BROKEN is terminal for that target until the correct key is clicked; fresh input may not re-arm it.
 - Broken attempts never subtract points. The banked total only counts upward. Do not add percentages, grades, timers, accuracy labels, ranks, or judgment language.
 - Repeated adjacent letters are valid: each correct click creates a fresh target lifecycle. If the same physical key is immediately required again and no new movement occurs, the next click banks zero but still advances normally.
-- Toggling aim lerp, losing pointer lock, blurring the window, or hiding the tab follows lifecycle semantics: IDLE remains IDLE; WAITING remains WAITING; ARMED resets to WAITING; TRACKING or LANDED becomes BROKEN; BROKEN remains BROKEN. Banked score is preserved.
+- Toggling aim lerp, losing pointer lock, blurring the window, or hiding the tab follows lifecycle semantics: IDLE remains IDLE; WAITING remains WAITING; ARMED or DEPARTURE resets to WAITING only if the crosshair still occupies the same departure key; otherwise that attempt becomes silently BROKEN. TRACKING or LANDED becomes BROKEN; BROKEN remains BROKEN. Banked score is preserved.
 - `straightLineEnabled` is the global toggle. Enabling it in the middle of an existing target leaves that target IDLE; the next accepted correct click creates the next WAITING opportunity. Runtime iteration may use `setAimTyperStraightLine(true/false)`.
 - Clean line points are rendered angular distance multiplied by `straightLinePointsPerDegree`. Current default: 1 point per rendered degree before display rounding.
-- The visible line is a segmented spherical aim arc made from one preallocated reusable pool of CSS 3D segment elements inside the gameplay world. It must not become a fixed screen-space line.
-- The arc maps rendered yaw/pitch onto a fixed invisible spherical shell using `straightLineWorldDistance` (current default 500 world px). Changing this visual radius must never change score.
-- The arc interpolates linearly in yaw/pitch because gameplay straightness is defined in rendered yaw/pitch space; every intermediate orientation is then mapped through the same fixed-radius shell function. Do not replace this with a generic endpoint great-circle/SLERP path unless gameplay geometry itself changes.
+- The visible aim line is a segmented spherical world-space line made from reusable CSS 3D segment elements inside the gameplay world. It must not become a fixed screen-space line.
+- The aim line maps rendered yaw/pitch onto a fixed invisible spherical shell using `straightLineWorldDistance` (current default 500 world px). Changing this visual radius must never change score.
+- The aim line interpolates linearly in yaw/pitch because gameplay straightness is defined in rendered yaw/pitch space; every intermediate orientation is then mapped through the same fixed-radius shell function. Do not replace this with a generic endpoint great-circle/SLERP path unless gameplay geometry itself changes.
 - TRACKING keeps a fixed start orientation and updates only the last valid end orientation. LANDED freezes both endpoint orientations. BROKEN fades the last-valid/frozen arc rather than extending it through invalid movement.
-- The arc is an idealized endpoint-to-endpoint visualization, not a historical mouse-path trail. Do not store or draw per-frame path history.
-- Arc resolution is visual only. `straightLineArcMaxSegments`, `straightLineArcDegreesPerSegment`, and `straightLineArcSegmentOverlap` may change smoothness/seam handling but must never affect score, break logic, settle logic, or landing validity.
-- Current arc defaults: `straightLineArcMaxSegments: 32`, `straightLineArcDegreesPerSegment: 3`, `straightLineArcSegmentOverlap: 0.75`.
+- The aim line is an idealized endpoint-to-endpoint visualization, not a historical mouse-path trail. Do not store or draw per-frame path history.
+- Aim-line segment resolution is visual only. `straightLineArcMaxSegments`, `straightLineArcDegreesPerSegment`, and `straightLineArcSegmentOverlap` may change smoothness/seam handling but must never affect score, break logic, settle logic, or landing validity.
+- Current aim-line segment defaults: `straightLineArcMaxSegments: 32`, `straightLineArcDegreesPerSegment: 3`, `straightLineArcSegmentOverlap: 0.75`.
 
 SCORE COUNTER
 - The score is a plain banked-points number below the keyboard.
@@ -302,10 +310,10 @@ SCORE BANK COMPLETION BEAT
 - The score counter is bold at all times (`font-weight: 700`); boldness is independent of banking animation state.
 - The score rests at 75% brightness by default via `scoreBrightness: 0.75`, while `scoreColor` remains the underlying configurable color.
 - Each individual aim line that finishes normal fixed-rate word-bank consumption triggers exactly one score beat. The trigger belongs to aim-line completion, not word completion and not each numerical increment.
-- At that completion moment, the score flashes to `scoreBankFlashBrightness` (default 1.0 / 100%), moves slightly toward the player by `scoreBankBeatDepth` (default 10 px on positive world Z), and scales up to `scoreBankBeatScale` (default 1.08).
+- At that completion moment, the score flashes to `scoreBankFlashBrightness` (default 1.0 / 100%), moves slightly toward the player by `scoreBankBeatDepth` (default 10 px on positive world Z), and scales up to `scoreBankBeatScale` (default 1.2).
 - The outer score container owns world depth and brightness; an inner score-value span owns scale so scale and depth can use different easing curves without fighting over one CSS transform.
-- The toward-player depth leg uses ease-in over `scoreBankBeatInDuration` (default 0.07 s). The return-to-rest depth leg also uses ease-in over `scoreBankBeatOutDuration` (default 0.10 s).
-- Scale-up uses ease-out over the same in-duration. Scale-down uses standard `ease` over the same out-duration. Peak scale, peak brightness, and maximum forward depth occur at the same moment.
+- The toward-peak depth/brightness/scale leg uses ease-out over `scoreBankBeatInDuration` (default 0.05 s).
+- The return-to-rest depth/brightness/scale leg uses standard `ease` over `scoreBankBeatOutDuration` (default 0.05 s). Peak scale, peak brightness, and maximum forward depth occur at the same moment.
 - The score continues incrementing continuously while each aim line is consumed. The beat is feedback at the exact endpoint and must not pause, slow, or otherwise alter sequential fixed-rate aim-line consumption.
 - Aim-line consumption remains oldest to newest. No extra score beat is added merely because the word or transfer batch finishes; the newest aim line's own completion beat is the final beat.
 - Current score beats reset/restart when a new completion arrives; they do not stack depth or scale yet. Recoil-memory stacking is only an idea until explicitly requested.

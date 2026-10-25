@@ -43,6 +43,7 @@ const CONFIG = {
   straightLineThickness: 2,       // px.
   straightLineOpacity: 1.0,       // 0-1.
   straightLineBreakAngle: 15,     // degrees from the initial rendered movement direction.
+  straightLineStartSpeed: 40,    // deg/s. Minimum rendered outgoing speed when first leaving the previously clicked key.
   straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
   straightLineSettleSpeed: 6,     // deg/s. Falling to/below this can resolve the single movement burst.
   straightLineSettleConfirmMs: 35, // ms. Confirms low-speed target landings and final rendered full stops.
@@ -182,6 +183,7 @@ const LINE_STATE = Object.freeze({
   IDLE: "idle",
   WAITING: "waiting",
   ARMED: "armed",
+  DEPARTURE: "departure",
   TRACKING: "tracking",
   LANDED: "landed",
   BROKEN: "broken"
@@ -218,10 +220,11 @@ let landedExitTimer = 0;
 let lineArmSkipSamplesRemaining = 0;
 let lineArmRawDirX = 0;
 let lineArmRawDirY = 0;
+let lineDepartureKeyLetter = null;
 let hoveredTargetLetter = null;
 let hoverFrameId = 0;
 let hoverForcePending = false;
-let startLineOnNextWord = false;
+let pendingNextWordDepartureKeyLetter = null;
 
 [...confettiKeys, ...activeKeys].forEach((key) => {
   key.tabIndex = -1;
@@ -630,9 +633,10 @@ function nextWord() {
   typed = "";
   renderWord();
 
-  if (startLineOnNextWord) {
-    startLineOnNextWord = false;
-    beginStraightLineOpportunity();
+  if (pendingNextWordDepartureKeyLetter) {
+    const departureKeyLetter = pendingNextWordDepartureKeyLetter;
+    pendingNextWordDepartureKeyLetter = null;
+    beginStraightLineOpportunity(departureKeyLetter);
   }
 }
 
@@ -1299,6 +1303,12 @@ function isAimedAtRequiredTarget() {
   return Boolean(key && key.dataset.key === requiredLetter);
 }
 
+function isAimedAtDepartureKey() {
+  if (!lineDepartureKeyLetter) return false;
+  const key = aimedKey();
+  return Boolean(key && key.dataset.key === lineDepartureKeyLetter);
+}
+
 function resetStraightLineData() {
   lineReferenceDirX = 0;
   lineReferenceDirY = 0;
@@ -1320,6 +1330,7 @@ function resetStraightLineData() {
   lineArmSkipSamplesRemaining = 0;
   lineArmRawDirX = 0;
   lineArmRawDirY = 0;
+  lineDepartureKeyLetter = null;
 }
 
 function resetStraightLineToIdle() {
@@ -1331,13 +1342,25 @@ function resetStraightLineToIdle() {
   syncRenderedAimSample();
 }
 
-function beginStraightLineOpportunity() {
+function beginStraightLineOpportunity(departureKeyLetter = null) {
   lineAttemptId += 1;
   clearStraightLineStateTimers();
   resetStraightLineData();
 
-  if (!CONFIG.straightLineEnabled) {
+  if (!CONFIG.straightLineEnabled || !departureKeyLetter) {
     lineState = LINE_STATE.IDLE;
+    releaseActiveArcGroup();
+    syncRenderedAimSample();
+    return;
+  }
+
+  lineDepartureKeyLetter = String(departureKeyLetter).toLowerCase();
+
+  // A valid aim line must begin by leaving the key that was actually clicked.
+  // If that departure event already happened before this target became active
+  // (for example during the between-word delay), it cannot be reconstructed.
+  if (!isAimedAtDepartureKey()) {
+    lineState = LINE_STATE.BROKEN;
     releaseActiveArcGroup();
     syncRenderedAimSample();
     return;
@@ -1348,23 +1371,34 @@ function beginStraightLineOpportunity() {
   lineState = LINE_STATE.WAITING;
   lineOriginYaw = cameraYaw;
   lineOriginPitch = cameraPitch;
-  const group = ensureActiveArcGroup();
-  if (group) hideArcGroupVisual(group, true);
+  releaseActiveArcGroup();
   syncRenderedAimSample();
 }
 
 function resetArmedAttemptToWaiting() {
-  if (!CONFIG.straightLineEnabled) {
+  if (!CONFIG.straightLineEnabled || !lineDepartureKeyLetter) {
     resetStraightLineToIdle();
     return;
   }
 
   lineAttemptId += 1;
   clearStraightLineStateTimers();
+
+  const departureKeyLetter = lineDepartureKeyLetter;
   resetStraightLineData();
+  lineDepartureKeyLetter = departureKeyLetter;
+
+  // Interruption recovery is only allowed while the crosshair still occupies
+  // the same departure key. Otherwise the key-exit event has already been lost.
+  if (!isAimedAtDepartureKey()) {
+    lineState = LINE_STATE.BROKEN;
+    releaseActiveArcGroup();
+    syncRenderedAimSample();
+    return;
+  }
+
   lineState = LINE_STATE.WAITING;
-  const group = ensureActiveArcGroup();
-  if (group) hideArcGroupVisual(group, true);
+  releaseActiveArcGroup();
   syncRenderedAimSample();
 }
 
@@ -1380,13 +1414,10 @@ function armStraightLineFromFreshInput(event) {
   lineArmRawDirX = rawX / rawMagnitude;
   lineArmRawDirY = rawY / rawMagnitude;
 
-  // Once armed but before rendered tracking starts, keep the intended
-  // direction synced to the player's latest physical movement. This prevents
-  // a stale direction while the old lerp tail is still dissipating.
+  // Once armed but before trusted rendered intent is established, keep the
+  // intended direction synced to the player's latest physical movement.
   if (lineState === LINE_STATE.ARMED) return;
 
-  const group = ensureActiveArcGroup();
-  if (group) hideArcGroupVisual(group, true);
   lineState = LINE_STATE.ARMED;
   lineArmSkipSamplesRemaining = CONFIG.aimLerpEnabled
     ? boundedInteger(CONFIG.straightLineArmSkipSamples, 1, 0, 30)
@@ -1401,6 +1432,56 @@ function armStraightLineFromFreshInput(event) {
   // Establish a fresh rendered baseline at the instant new physical intent is
   // detected. The configured sample skip absorbs any remaining lerp tail.
   syncRenderedAimSample();
+}
+
+function failStraightLineInitialFlick(reason = "slow-start") {
+  // No valid aim line existed yet, so this is a silent terminal failure for
+  // the current target rather than a grey/broken-line fade.
+  return breakStraightLine(reason, false);
+}
+
+function beginTrackingFromDepartureSample(deltaYaw, deltaPitch, magnitude, now) {
+  if (lineState !== LINE_STATE.ARMED && lineState !== LINE_STATE.DEPARTURE) return false;
+  if (!(magnitude > 0)) {
+    failStraightLineInitialFlick("invalid-start");
+    return false;
+  }
+
+  const startSpeed = Math.max(0, Number(CONFIG.straightLineStartSpeed) || 0);
+  if (renderedAimSpeed < startSpeed) {
+    failStraightLineInitialFlick("slow-start");
+    return false;
+  }
+
+  const dirX = deltaYaw / magnitude;
+  const dirY = deltaPitch / magnitude;
+
+  lineState = LINE_STATE.TRACKING;
+  lineArmSkipSamplesRemaining = 0;
+  lineArmRawDirX = 0;
+  lineArmRawDirY = 0;
+  lineReferenceDirX = dirX;
+  lineReferenceDirY = dirY;
+  lineLastValidDirX = dirX;
+  lineLastValidDirY = dirY;
+
+  // The visible/scored aim line starts at the first rendered orientation that
+  // is already outside the departure key. No inside-key motion is included.
+  lineStartYaw = cameraYaw;
+  lineStartPitch = cameraPitch;
+  lineEndYaw = cameraYaw;
+  lineEndPitch = cameraPitch;
+  currentLineDistance = 0;
+  currentLinePoints = 0;
+
+  const settleSpeed = Math.max(0, Number(CONFIG.straightLineSettleSpeed) || 0);
+  lineHasBeenAboveSettleSpeed = renderedAimSpeed > settleSpeed;
+
+  // There is no visible zero-length line on the departure sample itself. The
+  // next valid rendered sample grows the line outward from this outside point.
+  scheduleRenderedAimIdleCheck();
+  updateSettleCandidate(now);
+  return true;
 }
 
 function breakStraightLine(reason = "broken", showBroken = true) {
@@ -1644,26 +1725,57 @@ function sampleRenderedAim(timestamp = performance.now()) {
     return;
   }
 
-  if (lineState !== LINE_STATE.ARMED && lineState !== LINE_STATE.TRACKING) return;
+  if (
+    lineState !== LINE_STATE.ARMED &&
+    lineState !== LINE_STATE.DEPARTURE &&
+    lineState !== LINE_STATE.TRACKING
+  ) return;
 
-  // Any actual rendered motion means the cursor is not fully still, even if
-  // that motion is too small to count for score/direction analysis. Reset the
-  // full-stop confirmation before the min-step early return.
+  // Any actual rendered motion means an active line is not fully still, even
+  // when that motion is below the score/direction minimum step.
   if (lineState === LINE_STATE.TRACKING && magnitude > 0) {
     scheduleRenderedAimIdleCheck();
   }
 
   const minStep = Math.max(0, Number(CONFIG.straightLineMinStep) || 0);
-  if (magnitude < minStep) {
-    if (lineState === LINE_STATE.TRACKING) updateSettleCandidate(now);
-    return;
-  }
 
   if (lineState === LINE_STATE.ARMED) {
+    const stillOnDepartureKey = isAimedAtDepartureKey();
+
+    // Key exit is a one-time semantic event. Do not let the ordinary min-step
+    // or arm-skip filters hide a slow exit and then allow later acceleration to
+    // create a line from open space.
+    if (!stillOnDepartureKey) {
+      if (!(magnitude >= minStep) || !(magnitude > 0)) {
+        failStraightLineInitialFlick("slow-start");
+        return;
+      }
+
+      const dirX = deltaYaw / magnitude;
+      const dirY = deltaPitch / magnitude;
+      const hasArmDirection = lineArmRawDirX !== 0 || lineArmRawDirY !== 0;
+
+      // If the boundary was crossed while rendered motion still disagreed with
+      // the fresh physical input, treat that departure as residual/stale motion.
+      // The key has already been left, so the attempt cannot be reconstructed.
+      if (hasArmDirection) {
+        const armDot = lineArmRawDirX * dirX + lineArmRawDirY * dirY;
+        if (armDot < 0.5) {
+          failStraightLineInitialFlick("residual-exit");
+          return;
+        }
+      }
+
+      beginTrackingFromDepartureSample(deltaYaw, deltaPitch, magnitude, now);
+      return;
+    }
+
+    // Everything below is still inside the clicked key and therefore cannot
+    // create or score an aim line.
+    if (magnitude < minStep) return;
+
     if (lineArmSkipSamplesRemaining > 0) {
       lineArmSkipSamplesRemaining -= 1;
-      // Move the score/visual origin forward with skipped residual motion so
-      // the eventual line starts where valid new rendered motion begins.
       lineOriginYaw = cameraYaw;
       lineOriginPitch = cameraPitch;
       lineStartYaw = null;
@@ -1694,30 +1806,40 @@ function sampleRenderedAim(timestamp = performance.now()) {
       }
     }
 
-    lineState = LINE_STATE.TRACKING;
+    // Trusted rendered intent exists, but the crosshair is still inside the
+    // clicked key. From here, movement stays irrelevant until the boundary is
+    // actually crossed.
+    lineState = LINE_STATE.DEPARTURE;
     lineArmRawDirX = 0;
     lineArmRawDirY = 0;
-    lineReferenceDirX = dirX;
-    lineReferenceDirY = dirY;
-    lineLastValidDirX = dirX;
-    lineLastValidDirY = dirY;
-    lineStartYaw = lineOriginYaw;
-    lineStartPitch = lineOriginPitch;
-    lineEndYaw = cameraYaw;
-    lineEndPitch = cameraPitch;
-    currentLineDistance = magnitude;
-    currentLinePoints = currentLineDistance * Math.max(0, Number(CONFIG.straightLinePointsPerDegree) || 0);
+    return;
+  }
 
-    const settleSpeed = Math.max(0, Number(CONFIG.straightLineSettleSpeed) || 0);
-    lineHasBeenAboveSettleSpeed = renderedAimSpeed > settleSpeed;
+  if (lineState === LINE_STATE.DEPARTURE) {
+    if (isAimedAtDepartureKey()) {
+      // Inside-key movement is deliberately irrelevant. It does not affect
+      // start point, direction, score, distance, settle state, or line visuals.
+      return;
+    }
 
-    renderStraightLineArc(false);
-    scheduleRenderedAimIdleCheck();
-    updateSettleCandidate(now);
+    // The key has just been left. Decide exactly once, even if this rendered
+    // movement is smaller than straightLineMinStep; otherwise a slow exit could
+    // be followed by later acceleration and incorrectly earn a second chance.
+    if (!(magnitude > 0)) {
+      failStraightLineInitialFlick("invalid-start");
+      return;
+    }
+
+    beginTrackingFromDepartureSample(deltaYaw, deltaPitch, magnitude, now);
     return;
   }
 
   // TRACKING
+  if (magnitude < minStep) {
+    updateSettleCandidate(now);
+    return;
+  }
+
   const dirX = deltaYaw / magnitude;
   const dirY = deltaPitch / magnitude;
   const dot = clamp(
@@ -1733,7 +1855,8 @@ function sampleRenderedAim(timestamp = performance.now()) {
     return;
   }
 
-  // Only valid movement extends the path and earns points.
+  // Only valid movement after the departure point extends the path and earns
+  // points. The boundary-crossing sample itself established direction only.
   currentLineDistance += magnitude;
   currentLinePoints = currentLineDistance * Math.max(0, Number(CONFIG.straightLinePointsPerDegree) || 0);
   lineLastValidDirX = dirX;
@@ -2409,7 +2532,7 @@ function setAimTyperAimLerp(enabled) {
   if (changed) {
     if (lineState === LINE_STATE.TRACKING || lineState === LINE_STATE.LANDED) {
       breakStraightLine("lerp-toggle", true);
-    } else if (lineState === LINE_STATE.ARMED) {
+    } else if (lineState === LINE_STATE.ARMED || lineState === LINE_STATE.DEPARTURE) {
       resetArmedAttemptToWaiting();
     } else {
       syncRenderedAimSample();
@@ -2626,18 +2749,20 @@ function fireAtCrosshair() {
 
   if (!isCorrectTarget) return;
 
+  const clickedLetter = key.dataset.key;
   burstConfetti(key);
   consumeStraightLineForCorrectClick();
-  const result = pressLetter(key.dataset.key);
+  const result = pressLetter(clickedLetter);
 
   if (!result.correct) return;
 
   if (result.completed) {
     if (CONFIG.wordBankingEnabled) beginCompletedWordBankTransfer();
-    // Wait until the next word actually appears before arming the next line.
-    startLineOnNextWord = true;
+    // The next word may only create an aim-line opportunity if the crosshair
+    // is still occupying this exact clicked key when that word appears.
+    pendingNextWordDepartureKeyLetter = clickedLetter;
   } else {
-    beginStraightLineOpportunity();
+    beginStraightLineOpportunity(clickedLetter);
   }
 }
 
@@ -2701,7 +2826,7 @@ function handleStraightLineInterruption(reason) {
     return;
   }
 
-  if (lineState === LINE_STATE.ARMED) {
+  if (lineState === LINE_STATE.ARMED || lineState === LINE_STATE.DEPARTURE) {
     resetArmedAttemptToWaiting();
     return;
   }
