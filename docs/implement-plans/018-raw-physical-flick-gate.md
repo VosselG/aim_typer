@@ -1,7 +1,7 @@
 # 018 — Raw physical flick gate
 
-**Status:** implemented for aim_typer `0.2.0`. This document remains the implementation record.
-**Version:** stays `0.2.0`. No version bump is requested.
+**Status:** implemented under aim_typer `0.2.0`; included in the later `0.3.0` and `0.4.0` project versions. This document remains the implementation record. Its raw-average speed metric is superseded by plan 019; the raw event window, hidden-candidate visibility, target-entry final, landing guard, and same-key exemption remain.
+**Version:** initially `0.2.0`; the project was later bumped to `0.3.0` and then `0.4.0`.
 **Builds on:** the current working tree, where plan 017's candidate line, short-link seed, and same-key stay work is implemented.
 **Supersedes:** the rendered initial-flick speed portion of plan 017 — `straightLineStartSpeed`, `linePeakTrustedSpeed`, `noteTrustedDepartureSpeed()`, and the `DEPARTURE` rendered-speed exception. The short-link seed, same-key stay, and candidate/visibility model remain.
 
@@ -704,4 +704,4 @@ This plan was rechecked against the current `script.js`. The following points we
 - The raw clock is based on raw event timestamps, so a pause after the last raw movement before the rendered target entry does not lower the average; pauses **between** raw movement events do. The risk notes say this explicitly.
 - A failed line still advances the word and pays its normal outline point; only line points and the perfect-stack connection are blocked. This is documented so it is an intentional non-goal, not an oversight.
 - The initial raw threshold is `250` units/s, lower than the old rendered `30` deg/s equivalent, specifically to avoid recreating the adjacent-key failure. It remains a tuning starting point.
-- No project code was changed during this second pass; the implementation followed afterward in `script.js` and `docs/project_rules.txt`, with the version remaining `0.2.0`.
+- No project code was changed during this second pass; the implementation followed afterward in `script.js` and `docs/project_rules.txt`, with the project later moving to `0.3.0` and `0.4.0`.

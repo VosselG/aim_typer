@@ -50,7 +50,9 @@ const CONFIG = {
   straightLineOpacity: 0.5,       // 0-1. Normal aim line brightness (kept below 1 so the consumption head stands out).
   straightLineBreakAngle: 15,     // degrees from the initial rendered movement direction.
   straightLineFlickRequired: true, // true = enforce the raw physical flick gate. false = no flick gate.
-  straightLineFlickRawSpeed: 250, // mouse units/second. Average raw physical speed from fresh input to target entry.
+  straightLineFlickBurstWindowMs: 150, // ms. Fastest raw movement window used for the burst shape.
+  straightLineFlickBurstRatio: 0.75,   // 0-1. Fraction of total raw distance required inside the fastest window.
+  straightLineFlickBurstSpeed: 30,     // view degrees/second. Burst speed floor using mouseSensitivity.
   straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
   straightLineSettleSpeed: 6,     // deg/s. Falling to/below this can resolve the single movement burst.
   straightLineSettleConfirmMs: 35, // ms. Confirms low-speed target landings and final rendered full stops.
@@ -239,10 +241,14 @@ let lineArmSkipSamplesRemaining = 0;
 let lineArmRawDirX = 0;
 let lineArmRawDirY = 0;
 let lineRawGateActive = false;
-let lineRawDistance = 0;
-let lineRawStartTime = 0;
-let lineRawLastTime = 0;
-let lineRawAverageSpeed = 0;
+let lineRawSamples = [];
+let lineRawWindowStartIndex = 0;
+let lineRawSampleCount = 0;
+let lineRawTotalDistance = 0;
+let lineRawWindowDistance = 0;
+let lineRawMaxWindowDistance = 0;
+let lineRawBurstRatio = 0;
+let lineRawBurstViewSpeed = 0;
 let lineRawQualified = false;
 let lineRawFinalEvaluated = false;
 let lineRawFinalPassed = false;
@@ -1489,10 +1495,14 @@ function isAimedAtDepartureKey() {
 
 function resetRawFlickGate() {
   lineRawGateActive = false;
-  lineRawDistance = 0;
-  lineRawStartTime = 0;
-  lineRawLastTime = 0;
-  lineRawAverageSpeed = 0;
+  lineRawSamples.length = 0;
+  lineRawWindowStartIndex = 0;
+  lineRawSampleCount = 0;
+  lineRawTotalDistance = 0;
+  lineRawWindowDistance = 0;
+  lineRawMaxWindowDistance = 0;
+  lineRawBurstRatio = 0;
+  lineRawBurstViewSpeed = 0;
   lineRawQualified = false;
   lineRawFinalEvaluated = false;
   lineRawFinalPassed = false;
@@ -1616,10 +1626,6 @@ function armStraightLineFromFreshInput(event) {
     : 0;
   resetRawFlickGate();
   lineRawGateActive = Boolean(CONFIG.straightLineFlickRequired);
-  if (lineRawGateActive) {
-    lineRawStartTime = rawEventTime(event);
-    lineRawLastTime = lineRawStartTime;
-  }
   lineOriginYaw = cameraYaw;
   lineOriginPitch = cameraPitch;
   lineStartYaw = null;
@@ -1735,15 +1741,24 @@ function rawEventTime(event) {
   return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : performance.now();
 }
 
-function rawFlickSpeed() {
-  const elapsedMs = Math.max(1, lineRawLastTime - lineRawStartTime);
-  return lineRawDistance / (elapsedMs / 1000);
+function rawBurstWindowMs() {
+  const numeric = Number(CONFIG.straightLineFlickBurstWindowMs);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : 150;
 }
 
-function rawFlickThreshold() {
-  const numeric = Number(CONFIG.straightLineFlickRawSpeed);
-  if (!Number.isFinite(numeric) || numeric <= 0) return 250;
-  return numeric;
+function rawBurstRatio() {
+  const numeric = Number(CONFIG.straightLineFlickBurstRatio);
+  return Number.isFinite(numeric) ? clamp(numeric, 0, 1) : 0.75;
+}
+
+function rawBurstSpeed() {
+  const numeric = Number(CONFIG.straightLineFlickBurstSpeed);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : 30;
+}
+
+function rawSensitivity() {
+  const numeric = Number(CONFIG.mouseSensitivity);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
 }
 
 function rawFlickGateRequired() {
@@ -1759,6 +1774,14 @@ function rawFlickGateAllowsLanding() {
     (lineRawFinalEvaluated && lineRawFinalPassed);
 }
 
+function rawFlickEligible() {
+  return (
+    lineRawTotalDistance > 0 &&
+    lineRawBurstRatio >= rawBurstRatio() &&
+    lineRawBurstViewSpeed >= rawBurstSpeed()
+  );
+}
+
 function recordRawFlickMovement(event) {
   if (!lineRawGateActive || lineRawFinalEvaluated) return;
   if (!rawFlickGateRequired()) return;
@@ -1768,9 +1791,43 @@ function recordRawFlickMovement(event) {
   const distance = Math.hypot(rawX, rawY);
   if (!(distance > 0)) return;
 
-  lineRawDistance += distance;
-  lineRawLastTime = Math.max(lineRawLastTime, rawEventTime(event));
-  lineRawAverageSpeed = rawFlickSpeed();
+  const prior = lineRawSamples.length
+    ? lineRawSamples[lineRawSamples.length - 1]
+    : null;
+  const time = Math.max(prior?.time || 0, rawEventTime(event));
+  const windowMs = rawBurstWindowMs();
+
+  lineRawSamples.push({ time, distance });
+  lineRawSampleCount += 1;
+  lineRawTotalDistance += distance;
+  lineRawWindowDistance += distance;
+
+  while (
+    lineRawWindowStartIndex < lineRawSamples.length &&
+    time - lineRawSamples[lineRawWindowStartIndex].time > windowMs
+  ) {
+    lineRawWindowDistance -= lineRawSamples[lineRawWindowStartIndex].distance;
+    lineRawWindowStartIndex += 1;
+  }
+
+  lineRawMaxWindowDistance = Math.max(lineRawMaxWindowDistance, lineRawWindowDistance);
+  lineRawBurstRatio = lineRawTotalDistance > 0
+    ? lineRawMaxWindowDistance / lineRawTotalDistance
+    : 0;
+  lineRawBurstViewSpeed = lineRawMaxWindowDistance *
+    rawSensitivity() /
+    (windowMs / 1000);
+
+  // Do not publish a line from a single early sample. One sample can look
+  // like a perfect burst, but a slow drag needs a second sample to reveal its
+  // shape. Target-entry finalization may still accept a genuine one-event jump.
+  if (lineRawSampleCount >= 2 && rawFlickEligible()) lineRawQualified = true;
+
+  // Keep the sample history bounded without shifting the array every event.
+  if (lineRawWindowStartIndex > 64) {
+    lineRawSamples = lineRawSamples.slice(lineRawWindowStartIndex);
+    lineRawWindowStartIndex = 0;
+  }
 }
 
 function renderActiveLineIfAllowed() {
@@ -1790,9 +1847,7 @@ function updateRawFlickGateForTracking() {
   if (!lineRawGateActive && !lineRawFinalEvaluated) return false;
   if (lineRawFinalEvaluated) return lineRawFinalPassed;
 
-  lineRawAverageSpeed = rawFlickSpeed();
-
-  if (lineRawAverageSpeed >= rawFlickThreshold()) {
+  if (lineRawSampleCount >= 2 && rawFlickEligible()) {
     lineRawQualified = true;
     return true;
   }
@@ -1811,12 +1866,13 @@ function evaluateRawFlickGateAtTargetEntry() {
 
   lineRawFinalEvaluated = true;
   lineRawGateActive = false;
-  lineRawAverageSpeed = rawFlickSpeed();
 
-  const passed = lineRawAverageSpeed >= rawFlickThreshold();
+  const passed = rawFlickEligible();
   lineRawFinalPassed = passed;
 
   if (!passed) {
+    lineRawSamples.length = 0;
+    lineRawWindowStartIndex = 0;
     failRawFlickGate("raw-flick", lineRawWasVisible);
     return false;
   }
@@ -1827,6 +1883,8 @@ function evaluateRawFlickGateAtTargetEntry() {
     lineRawWasVisible = true;
   }
 
+  lineRawSamples.length = 0;
+  lineRawWindowStartIndex = 0;
   return true;
 }
 

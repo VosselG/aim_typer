@@ -1,7 +1,7 @@
 # 017 — Candidate lines, short links, and double-letter links
 
-**Status:** implemented for aim_typer `0.2.0`. This document remains the implementation record. Its rendered initial-flick speed gate is superseded by plan 018; the short-link and same-key work remains current.
-**Version:** stays `0.2.0`. No version bump was requested.
+**Status:** implemented under aim_typer `0.2.0`; included in the later `0.3.0` and `0.4.0` project versions. This document remains the implementation record. Its rendered initial-flick speed gate was superseded by plan 018, then by plan 019; the short-link and same-key work remains current.
+**Version:** initially `0.2.0`; the project was later bumped to `0.3.0` and then `0.4.0`.
 **Builds on:** the current working tree, which contains the uncommitted perfect-word-stacking, clicked-key-outline, consumption-head, and edge-locked-aim-line work. This plan does not commit, refactor, or reinterpret that existing work.
 
 ---
@@ -540,7 +540,7 @@ Use temporary pairs such as `["line", "earth"]`, `["table", "earth"]`, `["metal"
 2. No new console errors.
 3. No new DOM elements are created per animation frame; the aim-line pool, head pieces, and outline elements are unchanged.
 4. `applyConfig()`/resize/curve recalculation preserves the current target state and does not regrow consumed transfer geometry.
-5. Version remains `0.2.0`.
+5. Version was `0.2.0` at implementation time; the project later moved to `0.3.0` and `0.4.0`.
 
 ---
 
@@ -593,4 +593,4 @@ This plan was rechecked against the current `script.js` after the first draft, t
 - The active target is popped, so the live hit test can say the crosshair is on it before the resting arrival edge is reachable. The short-link seed needs the live-target fallback in addition to the resting-edge bridge; otherwise some one-step short hops can still start with zero distance and never settle.
 - The short-link seed is deliberately limited to the first outside sample already being on the target. Normal lines that already qualified keep their existing scoring path.
 - Click-before-settle is unchanged by design. If near-key links still fail after this plan, that is the next thing to test, and it would require a separate landing-rule plan rather than a silent change here.
-- Implemented in `script.js` and `docs/project_rules.txt` after this review; the project remains at `0.2.0`.
+- Implemented in `script.js` and `docs/project_rules.txt` after this review; the project later moved to `0.3.0` and `0.4.0`.
