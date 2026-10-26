@@ -15,7 +15,10 @@ Development approach
 - Suggestions are for ideation only; never implement an idea unless it is explicitly requested.
 - Preserve existing behavior unless the requested change requires altering it.
 - Expose feel/animation tuning values in CONFIG whenever practical so they can be adjusted manually.
-- Keep current version number unless a version bump is explicitly requested.
+- Update `version` in `info.txt` after every implemented code or behavior change; do not wait for a separate version request.
+- Use semantic versioning: new features or behavior changes bump the minor version; fixes-only changes bump the patch version. Do not bump the major version without an explicit request.
+- Documentation-only changes (rules, plans, notes) do not require a version bump.
+- Mention the new version in the completion summary.
 
 Visual direction
 ----------------
