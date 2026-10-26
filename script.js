@@ -52,7 +52,8 @@ const CONFIG = {
   straightLineFlickRequired: true, // true = enforce the raw physical flick gate. false = no flick gate.
   straightLineFlickBurstWindowMs: 150, // ms. Fastest raw movement window used for the burst shape.
   straightLineFlickBurstRatio: 0.75,   // 0-1. Fraction of total raw distance required inside the fastest window.
-  straightLineFlickBurstSpeed: 30,     // view degrees/second. Burst speed floor using mouseSensitivity.
+  straightLineFlickMinBurstDegrees: 1, // view degrees. Minimum movement inside the fastest window; 0 disables it.
+  flickDebugEnabled: false,            // true = show the last five flick strokes; false = no debug work or history.
   straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
   straightLineSettleSpeed: 6,     // deg/s. Falling to/below this can resolve the single movement burst.
   straightLineSettleConfirmMs: 35, // ms. Confirms low-speed target landings and final rendered full stops.
@@ -248,11 +249,14 @@ let lineRawTotalDistance = 0;
 let lineRawWindowDistance = 0;
 let lineRawMaxWindowDistance = 0;
 let lineRawBurstRatio = 0;
-let lineRawBurstViewSpeed = 0;
+let lineRawBurstViewDegrees = 0;
 let lineRawQualified = false;
 let lineRawFinalEvaluated = false;
 let lineRawFinalPassed = false;
 let lineRawWasVisible = false;
+const FLICK_DEBUG_MAX_STROKES = 5;
+let flickDebugReadoutEl = null;
+let flickDebugEntries = [];
 let lineDepartureKeyLetter = null;
 let hoveredTargetLetter = null;
 let hoverFrameId = 0;
@@ -1502,7 +1506,7 @@ function resetRawFlickGate() {
   lineRawWindowDistance = 0;
   lineRawMaxWindowDistance = 0;
   lineRawBurstRatio = 0;
-  lineRawBurstViewSpeed = 0;
+  lineRawBurstViewDegrees = 0;
   lineRawQualified = false;
   lineRawFinalEvaluated = false;
   lineRawFinalPassed = false;
@@ -1751,9 +1755,11 @@ function rawBurstRatio() {
   return Number.isFinite(numeric) ? clamp(numeric, 0, 1) : 0.75;
 }
 
-function rawBurstSpeed() {
-  const numeric = Number(CONFIG.straightLineFlickBurstSpeed);
-  return Number.isFinite(numeric) && numeric > 0 ? numeric : 30;
+function rawBurstMinDegrees() {
+  const value = CONFIG.straightLineFlickMinBurstDegrees;
+  if (typeof value !== "number") return 1;
+  if (!Number.isFinite(value) || value < 0) return 1;
+  return value;
 }
 
 function rawSensitivity() {
@@ -1778,8 +1784,116 @@ function rawFlickEligible() {
   return (
     lineRawTotalDistance > 0 &&
     lineRawBurstRatio >= rawBurstRatio() &&
-    lineRawBurstViewSpeed >= rawBurstSpeed()
+    lineRawBurstViewDegrees >= rawBurstMinDegrees()
   );
+}
+
+function flickDebugPercent(value) {
+  const numeric = Number(value);
+  const safe = Number.isFinite(numeric) ? clamp(numeric, 0, 1) : 0;
+  return `${(safe * 100).toFixed(1)}%`;
+}
+
+function flickDebugDegrees(value) {
+  const numeric = Number(value);
+  const safe = Number.isFinite(numeric) ? Math.max(0, numeric) : 0;
+  return `${safe.toFixed(2)}°`;
+}
+
+function flickDebugMs(value) {
+  const numeric = Number(value);
+  const safe = Number.isFinite(numeric) ? Math.max(0, Math.round(numeric)) : 0;
+  return `${safe}ms`;
+}
+
+function ensureFlickDebugReadoutEl() {
+  if (flickDebugReadoutEl?.isConnected) return flickDebugReadoutEl;
+
+  const existing = document.getElementById("flickDebugReadout");
+  if (existing) {
+    flickDebugReadoutEl = existing;
+    return existing;
+  }
+
+  const element = document.createElement("pre");
+  element.id = "flickDebugReadout";
+  element.className = "flick-debug-readout";
+  element.setAttribute("aria-hidden", "true");
+  element.hidden = true;
+
+  const anchor = document.getElementById("confettiScreen");
+  document.body.insertBefore(element, anchor || null);
+  flickDebugReadoutEl = element;
+  return element;
+}
+
+function renderFlickDebugReadout() {
+  if (!CONFIG.flickDebugEnabled || !flickDebugReadoutEl) return;
+
+  const gateOn = rawFlickGateRequired();
+  const lines = [
+    `flick gate ${gateOn ? "on" : "off"} | window ${flickDebugMs(rawBurstWindowMs())} | ` +
+    `share ${flickDebugPercent(rawBurstRatio())} | min ${flickDebugDegrees(rawBurstMinDegrees())}`
+  ];
+
+  if (gateOn) {
+    flickDebugEntries.forEach((entry) => {
+      lines.push(
+        `${entry.outcome} | share ${flickDebugPercent(entry.share)} | ` +
+        `burst ${flickDebugDegrees(entry.burstDegrees)} | ` +
+        `total ${flickDebugDegrees(entry.totalDegrees)} | ` +
+        `samples ${entry.sampleCount}`
+      );
+    });
+  }
+
+  flickDebugReadoutEl.textContent = lines.join("\n");
+}
+
+function recordFlickDebugStroke(outcome) {
+  if (!CONFIG.flickDebugEnabled || !rawFlickGateRequired() || !flickDebugReadoutEl) return;
+
+  flickDebugEntries.unshift({
+    outcome,
+    share: lineRawBurstRatio,
+    burstDegrees: lineRawBurstViewDegrees,
+    totalDegrees: lineRawTotalDistance * rawSensitivity(),
+    sampleCount: lineRawSampleCount
+  });
+
+  if (flickDebugEntries.length > FLICK_DEBUG_MAX_STROKES) {
+    flickDebugEntries.length = FLICK_DEBUG_MAX_STROKES;
+  }
+
+  renderFlickDebugReadout();
+}
+
+function rawFlickDebugFailureOutcome() {
+  if (lineRawTotalDistance <= 0 || lineRawBurstRatio < rawBurstRatio()) {
+    return "FAIL shape";
+  }
+  return "FAIL too small";
+}
+
+function applyFlickDebugConfig() {
+  const existing = flickDebugReadoutEl?.isConnected
+    ? flickDebugReadoutEl
+    : document.getElementById("flickDebugReadout");
+  flickDebugReadoutEl = existing || null;
+
+  if (!CONFIG.flickDebugEnabled) {
+    flickDebugEntries.length = 0;
+    if (flickDebugReadoutEl) flickDebugReadoutEl.remove();
+    flickDebugReadoutEl = null;
+    return;
+  }
+
+  const element = ensureFlickDebugReadoutEl();
+  if (!element) return;
+
+  element.hidden = false;
+  if (!rawFlickGateRequired()) flickDebugEntries.length = 0;
+  renderFlickDebugReadout();
 }
 
 function recordRawFlickMovement(event) {
@@ -1814,9 +1928,7 @@ function recordRawFlickMovement(event) {
   lineRawBurstRatio = lineRawTotalDistance > 0
     ? lineRawMaxWindowDistance / lineRawTotalDistance
     : 0;
-  lineRawBurstViewSpeed = lineRawMaxWindowDistance *
-    rawSensitivity() /
-    (windowMs / 1000);
+  lineRawBurstViewDegrees = lineRawMaxWindowDistance * rawSensitivity();
 
   // Do not publish a line from a single early sample. One sample can look
   // like a perfect burst, but a slow drag needs a second sample to reveal its
@@ -1838,6 +1950,14 @@ function renderActiveLineIfAllowed() {
 }
 
 function failRawFlickGate(reason, wasVisible) {
+  if (CONFIG.flickDebugEnabled && rawFlickGateRequired()) {
+    recordFlickDebugStroke(
+      reason === "raw-flick-drop"
+        ? "DROP"
+        : rawFlickDebugFailureOutcome()
+    );
+  }
+
   lineRawGateActive = false;
   breakStraightLine(reason, wasVisible, wasVisible);
 }
@@ -1869,6 +1989,8 @@ function evaluateRawFlickGateAtTargetEntry() {
 
   const passed = rawFlickEligible();
   lineRawFinalPassed = passed;
+
+  if (passed) recordFlickDebugStroke("PASS");
 
   if (!passed) {
     lineRawSamples.length = 0;
@@ -3442,6 +3564,7 @@ function applyConfig() {
 
   buildEnvironment();
   updateScoreDisplay();
+  applyFlickDebugConfig();
   ensureStraightLineArcGroupPool();
   rerenderCommittedWordArcs();
   rerenderWordBankTransferArcs();
@@ -3506,6 +3629,7 @@ function fireAtCrosshair() {
   const stackingActive = perfectWordStackingActive();
   const isFirstLetterOfWord = typed.length === 0;
   const stayedOnSameKey = isSameKeyStay(clickedLetter);
+  if (stayedOnSameKey) recordFlickDebugStroke("STAY");
   burstConfetti(key);
   lastCommittedLineRef = null;
   consumeStraightLineForCorrectClick();

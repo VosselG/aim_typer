@@ -1,6 +1,6 @@
 # 019 — Burst-shape flick gate in view degrees
 
-**Status:** implemented for aim_typer `0.4.0`. A later `0.4.1` corrective patch removed an unrequested input addition (see plan 020); the shape gate remains. This document is the shape-gate implementation record.
+**Status:** implemented for aim_typer `0.4.0`. A later `0.4.1` corrective patch removed an unrequested input addition (see plan 020); the shape gate remains. Its view-degree speed floor is superseded by plan 021; the burst ratio/window and all other behavior remain. This document is the shape-gate implementation record.
 **Current project version:** `0.4.1`.
 **Implementation version:** the shape behavior moved the project from `0.3.0` to `0.4.0` under the versioning rule in `AGENTS.md`.
 **Builds on:** the `0.3.0` working tree, where plan 018's raw physical gate, line visibility, target-entry final, landing guard, and same-key work were implemented.

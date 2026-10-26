@@ -210,9 +210,9 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - WAITING still requires fresh physical mouse input. ARMED still protects against residual post-click lerp motion. After trusted rendered intent exists, DEPARTURE ignores all movement for score, direction, geometry, and settle state while the crosshair remains on the departure key. Raw on-key movement may feed the raw flick gate described below; rendered on-key movement remains irrelevant.
 - Movement while still on the departure key is preparation only for rendered line state: it contributes no aim-line distance, points, direction reference, settle distance, or visible line geometry. Raw movement may contribute only to the raw flick statistic.
 - The raw physical flick gate measures a burst shape, not an average speed. It finds the fastest `straightLineFlickBurstWindowMs` window of raw movement and requires that window to contain at least `straightLineFlickBurstRatio` of the total raw movement. The ratio is unitless and therefore DPI-independent. Current defaults: 150 ms and 0.75.
-- The burst angular speed is `maxWindowRawDistance * mouseSensitivity / (straightLineFlickBurstWindowMs / 1000)` and must meet `straightLineFlickBurstSpeed` in view degrees/second. Current default: 30.
+- The burst movement is the raw movement inside the fastest window converted to view degrees with `mouseSensitivity` (`lineRawBurstViewDegrees`). It must meet `straightLineFlickMinBurstDegrees`, a plain minimum movement. Current default: 1 view degree. `0` disables the minimum; a negative or non-number value falls back to 1. This is only a tiny-nudge filter; the 75%/150ms shape rule decides fast versus slow.
 - `straightLineFlickRequired` defaults to `true`; when `false`, the raw gate is disabled and direction, min-step, distance, settle, landing, and break rules are unchanged.
-- A line enters TRACKING before the raw gate is final. It is hidden until the running burst shape and view-degree burst speed both pass. If a qualified line's shape/speed falls below the thresholds before target entry, the attempt breaks. At target entry, the final shape/speed check is authoritative and landing requires it to pass.
+- A line enters TRACKING before the raw gate is final. It is hidden until the running burst shape and minimum burst movement both pass. If a qualified line's shape/minimum falls below the thresholds before target entry, the attempt breaks. At target entry, the final shape/minimum check is authoritative and landing requires it to pass.
 - A pause adds no raw distance and therefore does not hurt the shape. A twitch before the flick only matters if it is large relative to the flick.
 - A candidate that was never visible fails silently for any break reason. A candidate that was visible and then fails uses the grey broken fade.
 - If the departure sample is a valid movement, TRACKING begins hidden. The visible line starts exactly on the departure key's resting edge. The boundary-crossing sample establishes the outgoing direction and adds no path distance of its own. When that first outside sample is already on the target, the entry distance is seeded from the departure edge to the target's resting arrival edge; if the popped target hides its resting face, the seed is the departure-edge-to-current orientation and the existing edge fallback applies. Otherwise scoring starts from zero after the first outside sample as before. Visible aim-line geometry never extends through the interior of the departure key.
@@ -220,7 +220,7 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - Repeated-letter transitions follow the same rule for scored lines: a line from a key back to the same physical key requires leaving it with a qualifying exit and returning. An immediate repeated click still advances normally for zero line points; when the crosshair never leaves the key, it is a same-key stay and counts as connected for perfect stacking (see SAME-KEY LINKS).
 - The first target after page load has no incoming scoring line and starts IDLE. During the delay between words, the line system is also IDLE until the next word actually appears.
 - Every accepted correct click creates at most one incoming line attempt for the following target. That next target starts WAITING for fresh physical mouse input.
-- Raw `movementX` / `movementY` are used to detect fresh physical intent, arm WAITING -> ARMED, feed the burst-shape and view-degree flick statistic, and determine the raw flick gate. Raw mouse input must never define rendered score, rendered distance, break angle, rendered settle speed, landing position, or 3D line geometry.
+- Raw `movementX` / `movementY` are used to detect fresh physical intent, arm WAITING -> ARMED, feed the burst-shape and minimum-burst-movement statistic, and determine the raw flick gate. Raw mouse input must never define rendered score, rendered distance, break angle, rendered settle speed, landing position, or 3D line geometry.
 - Residual rendered lerp motion from the previous click must never start, score, settle, or break the next line. After fresh input arms a lerped attempt, `straightLineArmSkipSamples` meaningful rendered samples may be ignored while the crosshair remains inside the departure key, and rendered motion must broadly agree with the new raw-input direction before departure/tracking can proceed. If the key boundary is crossed while rendered motion disagrees with fresh input, the opportunity silently fails instead of reconstructing a later start. Current default: 1 skipped sample.
 - All rendered line geometry, direction, score, settle, and landing analysis uses rendered post-lerp `cameraYaw` / `cameraPitch`. The raw physical flick gate is the sole raw-input quality gate and is described above.
 - TRACKING compares every meaningful rendered movement direction against the original stroke reference direction, not only the previous frame, so a gradual curve cannot drift around the break threshold.
@@ -254,13 +254,32 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - Aim-line segment resolution is visual only. `straightLineArcMaxSegments`, `straightLineArcDegreesPerSegment`, and `straightLineArcSegmentOverlap` may change smoothness/seam handling but must never affect score, break logic, settle logic, or landing validity.
 - Current aim-line segment defaults: `straightLineArcMaxSegments: 32`, `straightLineArcDegreesPerSegment: 3`, `straightLineArcSegmentOverlap: 0.75`.
 
+MINIMUM BURST MOVEMENT
+----------------------
+- `straightLineFlickMinBurstDegrees` is the minimum movement inside the fastest burst window, expressed in view degrees after the `mouseSensitivity` conversion. Current default: 1.
+- `0` is valid and disables the minimum. Negative, non-finite, null, string, boolean, or other non-number values fall back to 1.
+- The minimum is a tiny-nudge filter only. It is not a speed and must not be divided by a duration.
+- The minimum is applied inside `rawFlickEligible()`, which is shared by the running gate and the final target-entry check.
+- Running visibility still requires `lineRawSampleCount >= 2`; the final check may accept a genuine single-event jump.
+- No raw mouse-unit threshold is allowed. Thresholds are unitless share, milliseconds, and view degrees only.
+
 LINE CANDIDATE AND VISIBILITY
 -----------------------------
 - `lineState` remains the one authoritative lifecycle. Do not add a second set of lifecycle booleans.
-- Every target opportunity records an outgoing line candidate from fresh input: raw flick metrics, departure, geometry, distance, and break state.
+- Every target opportunity records an outgoing line candidate from fresh input: burst-shape and minimum-burst-movement metrics, departure, geometry, distance, and break state.
 - When the crosshair leaves the departure key, the candidate geometry is prepared (departure edge, target arrival edge, initial entry distance) and TRACKING begins hidden.
-- The raw physical flick gate is evaluated continuously from the raw burst shape and finally at target entry. The line becomes visible only when the running burst ratio and view-degree burst speed both pass; a visible line that falls below the gate breaks. The pre-existing arm-direction and min-step guards keep their position before the raw flick gate.
+- The raw physical flick gate is evaluated continuously from the raw burst shape and finally at target entry. The line becomes visible only when the running burst ratio and minimum burst movement both pass; a visible line that falls below the gate breaks. The pre-existing arm-direction and min-step guards keep their position before the raw flick gate.
 - Nothing is visible in WAITING, ARMED, or DEPARTURE, or in a hidden TRACKING candidate. A candidate that never becomes visible fails silently for any break reason. A visible line that later breaks keeps the existing grey fade. Landing requires the final target-entry raw gate pass.
+
+FLICK DEBUG READOUT
+-------------------
+- `flickDebugEnabled` defaults to `false`. When false, the readout element and history are removed, and no debug work is done.
+- The readout is a read-only observer. It must never change gate decisions, line behavior, scoring, or timing.
+- It shows a header with the active window in milliseconds, required share as a percent, minimum burst degrees, and gate on/off.
+- It shows the last five strokes newest first. Each stroke shows outcome, burst share as a percent, burst movement in view degrees, total movement in view degrees, and raw sample count.
+- It updates only at final target-entry pass/fail, a running drop, and a same-key stay. It never updates per frame.
+- It uses `textContent` and creates no DOM nodes during animation frames. The element is a fixed body-level plain-text overlay outside the 3D world and key layers, with `pointer-events: none` and no box or decoration.
+- When `straightLineFlickRequired` is `false`, show only a `gate off` header and no stroke history.
 
 SCORE COUNTER
 - The score is a plain banked-points number below the keyboard.

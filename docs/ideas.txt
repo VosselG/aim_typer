@@ -11,3 +11,5 @@ This is where I'll write any and all ideas down, but there's no guarantee that t
 - Score recoil memory — If several aim lines finish in quick succession, let the score's beat accumulate instead of fully resetting between completions. Apply the stacking to both depth and scale, with a maximum scale/pop limit so repeated completions cannot make the score grow excessively large.
 
 - Perfect word stacking. Words that are perfectly captured, meaning every letter had a straight aim line between it and the next, stay on screen after they are finished instead of being consumed. They only get consumed when the player breaks one of the aim lines. The goal is a really satisfying feel of stacking words without messing up the lines.
+
+- Make the keyboard and the buttons noticeably bigger, and with every word, the buttons shrink, and the outline of each clicked key ends up being enclosed inside the previous one, so the more we stack letters, the more layers end up showing up as outlines for that specific key.
