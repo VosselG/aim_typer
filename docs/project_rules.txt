@@ -21,7 +21,7 @@ Visual direction
 ----------------
 - Black background.
 - Programmer/code-like text and visuals only.
-- Minimalist and plain: no decorative UI styling, gradients, shadows, outlines, rounded styling, or ornamental effects unless explicitly requested.
+- Minimalist and plain: no decorative UI styling, gradients, shadows, outlines, rounded styling, or ornamental effects unless explicitly requested. (Explicitly requested exception: the plain clicked key outline described in CLICKED KEY OUTLINES.)
 - Keyboard base keys are grey/dark grey.
 - Active target key is white with black lettering.
 - Following target key is visually between the active white key and inactive keys.
@@ -204,18 +204,20 @@ CONFIDENCE KEY STATES
 STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - Straight-line gameplay uses one authoritative lifecycle state: IDLE, WAITING, ARMED, DEPARTURE, TRACKING, LANDED, or BROKEN. Do not reintroduce overlapping lifecycle booleans as a second source of truth.
 - Every aim-line opportunity stores the exact previously clicked key as its departure key. The aim line is defined as the qualifying outgoing movement that leaves that key toward the next target.
-- WAITING still requires fresh physical mouse input. ARMED still protects against residual post-click lerp motion. After trusted rendered intent exists, DEPARTURE ignores all movement while the crosshair remains on the departure key.
-- Movement while still on the departure key is preparation only: it contributes no aim-line distance, points, direction reference, settle distance, or visible line geometry.
-- The first trusted rendered sample outside the departure key performs a one-time initial-flick speed check using `straightLineStartSpeed` in rendered angular degrees/second. Current default: 40 degrees/second.
-- If that first outgoing key-exit sample is slower than `straightLineStartSpeed`, the attempt becomes BROKEN silently: no grey broken line is shown, later acceleration cannot revive the attempt, and the correct target may still be clicked normally for zero line points.
-- If the exit qualifies, TRACKING begins with the visual/scoring start at the first outside-key rendered orientation. The boundary-crossing sample establishes the outgoing direction but contributes no scored distance, so visible aim-line geometry never extends through the interior of the departure key.
+- WAITING still requires fresh physical mouse input. ARMED still protects against residual post-click lerp motion. After trusted rendered intent exists, DEPARTURE ignores all movement for score, direction, geometry, and settle state while the crosshair remains on the departure key. Raw on-key movement may feed the raw flick gate described below; rendered on-key movement remains irrelevant.
+- Movement while still on the departure key is preparation only for rendered line state: it contributes no aim-line distance, points, direction reference, settle distance, or visible line geometry. Raw movement may contribute only to the raw flick statistic.
+- The raw physical flick gate measures raw mouse movement in mouse units/second, independent of aim lerp and `mouseSensitivity`. It uses the average raw speed from the first fresh input that arms the attempt to the last raw event before target entry. Raw event timestamps define elapsed time; rendered target-entry time is not used.
+- `straightLineFlickRawSpeed` is the raw speed threshold and currently defaults to 250 mouse units/second. `straightLineFlickRequired` defaults to `true`; when `false`, the raw gate is disabled and direction, min-step, distance, settle, landing, and break rules are unchanged.
+- A line enters TRACKING before the raw gate is final. It is hidden until the running raw average reaches the threshold. If a qualified line's running average falls below the threshold before target entry, the attempt breaks. At target entry, the final raw average is authoritative and landing requires it to pass.
+- A candidate that was never visible fails silently for any break reason. A candidate that was visible and then fails uses the grey broken fade.
+- If the departure sample is a valid movement, TRACKING begins hidden. The visible line starts exactly on the departure key's resting edge. The boundary-crossing sample establishes the outgoing direction and adds no path distance of its own. When that first outside sample is already on the target, the entry distance is seeded from the departure edge to the target's resting arrival edge; if the popped target hides its resting face, the seed is the departure-edge-to-current orientation and the existing edge fallback applies. Otherwise scoring starts from zero after the first outside sample as before. Visible aim-line geometry never extends through the interior of the departure key.
 - A new opportunity is valid only while the crosshair still occupies its stored departure key. If the next word appears after the crosshair has already left the previous key, that incoming opportunity is silently unavailable rather than reconstructed from open space.
-- Repeated-letter transitions follow the same rule: a scored aim line from a key back to the same physical key requires leaving it with a qualifying exit and returning; an immediate repeated click still advances normally for zero line points.
+- Repeated-letter transitions follow the same rule for scored lines: a line from a key back to the same physical key requires leaving it with a qualifying exit and returning. An immediate repeated click still advances normally for zero line points; when the crosshair never leaves the key, it is a same-key stay and counts as connected for perfect stacking (see SAME-KEY LINKS).
 - The first target after page load has no incoming scoring line and starts IDLE. During the delay between words, the line system is also IDLE until the next word actually appears.
 - Every accepted correct click creates at most one incoming line attempt for the following target. That next target starts WAITING for fresh physical mouse input.
-- Raw `movementX` / `movementY` are used only to detect fresh physical intent and arm WAITING -> ARMED. Raw mouse input must never define score, rendered distance, break angle, settle speed, landing position, or 3D line geometry.
+- Raw `movementX` / `movementY` are used to detect fresh physical intent, arm WAITING -> ARMED, feed the raw physical flick statistic, and determine the raw flick gate. Raw mouse input must never define rendered score, rendered distance, break angle, rendered settle speed, landing position, or 3D line geometry.
 - Residual rendered lerp motion from the previous click must never start, score, settle, or break the next line. After fresh input arms a lerped attempt, `straightLineArmSkipSamples` meaningful rendered samples may be ignored while the crosshair remains inside the departure key, and rendered motion must broadly agree with the new raw-input direction before departure/tracking can proceed. If the key boundary is crossed while rendered motion disagrees with fresh input, the opportunity silently fails instead of reconstructing a later start. Current default: 1 skipped sample.
-- All actual line analysis uses rendered post-lerp `cameraYaw` / `cameraPitch`.
+- All rendered line geometry, direction, score, settle, and landing analysis uses rendered post-lerp `cameraYaw` / `cameraPitch`. The raw physical flick gate is the sole raw-input quality gate and is described above.
 - TRACKING compares every meaningful rendered movement direction against the original stroke reference direction, not only the previous frame, so a gradual curve cannot drift around the break threshold.
 - Movement below `straightLineMinStep` is ignored for score/direction analysis. Current default: 0.01 degrees.
 - `straightLineBreakAngle` currently defaults to 15 degrees. Exceeding it breaks and locks the current target's attempt. The invalid movement sample itself must not earn points or extend the line.
@@ -235,7 +237,7 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - While LANDED, meaningful movement above settle speed that changes direction by more than `straightLineBreakAngle` relative to the incoming landing direction also breaks the attempt. Do not perform direction normalization on tiny near-zero movement.
 - LANDED is terminal except for a correct click/bank or BROKEN. BROKEN is terminal for that target until the correct key is clicked; fresh input may not re-arm it.
 - Broken attempts never subtract points. The banked total only counts upward. Do not add percentages, grades, timers, accuracy labels, ranks, or judgment language.
-- Repeated adjacent letters are valid: each correct click creates a fresh target lifecycle. If the same physical key is immediately required again and no new movement occurs, the next click banks zero but still advances normally.
+- Repeated adjacent letters are valid: each correct click creates a fresh target lifecycle. If the same physical key is immediately required again and no new movement occurs, the next click banks zero line points but still advances normally and counts as a same-key stay for perfect stacking.
 - Toggling aim lerp, losing pointer lock, blurring the window, or hiding the tab follows lifecycle semantics: IDLE remains IDLE; WAITING remains WAITING; ARMED or DEPARTURE resets to WAITING only if the crosshair still occupies the same departure key; otherwise that attempt becomes silently BROKEN. TRACKING or LANDED becomes BROKEN; BROKEN remains BROKEN. Banked score is preserved.
 - `straightLineEnabled` is the global toggle. Enabling it in the middle of an existing target leaves that target IDLE; the next accepted correct click creates the next WAITING opportunity. Runtime iteration may use `setAimTyperStraightLine(true/false)`.
 - Clean line points are rendered angular distance multiplied by `straightLinePointsPerDegree`. Current default: 1 point per rendered degree before display rounding.
@@ -246,6 +248,14 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - The aim line is an idealized endpoint-to-endpoint visualization, not a historical mouse-path trail. Do not store or draw per-frame path history.
 - Aim-line segment resolution is visual only. `straightLineArcMaxSegments`, `straightLineArcDegreesPerSegment`, and `straightLineArcSegmentOverlap` may change smoothness/seam handling but must never affect score, break logic, settle logic, or landing validity.
 - Current aim-line segment defaults: `straightLineArcMaxSegments: 32`, `straightLineArcDegreesPerSegment: 3`, `straightLineArcSegmentOverlap: 0.75`.
+
+LINE CANDIDATE AND VISIBILITY
+-----------------------------
+- `lineState` remains the one authoritative lifecycle. Do not add a second set of lifecycle booleans.
+- Every target opportunity records an outgoing line candidate from fresh input: raw flick metrics, departure, geometry, distance, and break state.
+- When the crosshair leaves the departure key, the candidate geometry is prepared (departure edge, target arrival edge, initial entry distance) and TRACKING begins hidden.
+- The raw physical flick gate is evaluated continuously from the fresh-input raw window and finally at target entry. The line becomes visible only when the running raw average qualifies; a visible line that falls below the gate breaks. The pre-existing arm-direction and min-step guards keep their position before the raw flick gate.
+- Nothing is visible in WAITING, ARMED, or DEPARTURE, or in a hidden TRACKING candidate. A candidate that never becomes visible fails silently for any break reason. A visible line that later breaks keeps the existing grey fade. Landing requires the final target-entry raw gate pass.
 
 SCORE COUNTER
 - The score is a plain banked-points number below the keyboard.
@@ -319,3 +329,63 @@ SCORE BANK COMPLETION BEAT
 - Current score beats reset/restart when a new completion arrives; they do not stack depth or scale yet. Recoil-memory stacking is only an idea until explicitly requested.
 - Score beat feel parameters are CONFIG values: `scoreBrightness`, `scoreBankFlashBrightness`, `scoreBankBeatDepth`, `scoreBankBeatScale`, `scoreBankBeatInDuration`, and `scoreBankBeatOutDuration`.
 - The score bank scale origin can be debugged with `scoreBankBeatOriginVisualizerEnabled`; when enabled, a green dot must mark the exact same origin used by the score scale transform.
+
+
+CONSUMPTION HEAD
+----------------
+- While a completed word's aim line is being consumed, the disappearing edge has a brighter leading point. It sits at the visible start of the remaining line and travels with it from the movement start toward the landed end.
+- The head is visual only. It never affects score, consumption rate, beats, or timing.
+- Each reusable aim-line group owns one extra head piece, created with the group. No DOM nodes are created during animation frames.
+- The head only shows for the line that is actively being consumed. Lines waiting their turn, current strokes, and broken strokes have no head.
+- Normal aim lines rest at 50% opacity (`straightLineOpacity: 0.5`) so the head can stand out.
+- Head feel parameters are CONFIG values: `consumptionHeadOpacity` (default 1.0) and `consumptionHeadLength` (default 1.5 degrees).
+
+
+CLICKED KEY OUTLINES
+--------------------
+- Every correct click puts a plain outline around that key. It is a thin square border, no glow, no rounded corners.
+- It uses the aim line color, thickness, and opacity (`straightLineColor`, `straightLineThickness`, `straightLineOpacity`), so changing the aim line look changes the outline too.
+- It sits on the key's resting position and never pops with the key. The key itself deactivates exactly as before.
+- Outlines are drawn in their own layer (`outlineKeyboard`) that copies the keyboard curve, like the confetti and active layers. They never take part in hit testing.
+- Outlines only exist while the straight-line system and word banking are both enabled.
+- An outline disappears when the eating of the finished word's lines reaches it: it flashes (`keyOutlineFlashOpacity`, `keyOutlineFlashMs`), then disappears instantly.
+- Release rule: the line arriving at a key must be fully eaten, and the line leaving that key must have started being eaten. Line one eats from outline A to outline B, B flashes as line two starts.
+- The last key of a word does not wait for the next word. Its outline flashes and disappears when the eating reaches it (the end of the word's last line), like every other key. A line leaving it into the next word starts from the key edge with no outline.
+- A key with no line touching it goes when its word's eating finishes, or right when the word ends if the word had no lines.
+- The same key can hold more than one outline at once (repeated letters, or a key from the previous word). It looks like one outline and disappears when the last one is released.
+- A same-key stay still receives its normal outline and point. Its own incoming line is absent; any outgoing line from the key is resolved as usual.
+- Each outline is worth `keyOutlinePoints` (default 1). The point is added when the outline flashes. It is separate from the aim line points and does not trigger the score beat.
+- If the straight-line system is turned off, outlines of finished words pay their points and clear, outlines of the word in progress clear with its pending points. Turning word banking off pays every outline immediately.
+
+AIM LINE EDGES
+--------------
+- The drawn aim line starts exactly on the resting edge of the departure key and ends exactly on the resting edge of the target key, so it connects to the key outlines. Nothing is drawn inside either key.
+- This is drawing only. Scoring still comes from rendered movement from the first outside sample, with the short-link entry seed exception described below.
+- When the first outside sample is already on the target, the line's initial scored distance is the departure-edge-to-arrival-edge bridge. If the popped target hides its resting arrival edge, the existing fallback end is used and the seed is the departure-edge-to-current orientation.
+- The edges are found with a camera ray against the key's resting face (cached key geometry from `warpKeys`), not with the live DOM hit test, because the live key may still be easing back from its pop.
+- While tracking, the line grows with the crosshair until it enters the target key's resting edge, then stays there for the rest of the stroke and for landing.
+- If the edge cannot be found, the line falls back to the earlier behavior (start at the first sample outside the departure key, end at the landing point).
+
+
+SAME-KEY LINKS (DOUBLE LETTERS)
+-------------------------------
+- If the next required letter is the same physical key and the crosshair has not left that key since the previous correct click, the transition is a same-key stay: connected with no aim line.
+- A stay draws no line, scores no aim-line points, and is not added to `committedWordArcs`.
+- The clicked key still gets its normal outline and `keyOutlinePoints`; the point is paid at the existing outline release point with no score beat. A stay has no arrival line of its own; its outgoing line, if the next transition is a line, is resolved normally.
+- For perfect word stacking, a same-key stay counts as a joined transition and as a straight word connector. A same-key connector confirms a held word with no connector line.
+- Staying is evaluated only in WAITING, ARMED, or DEPARTURE, which are the states in which the crosshair is still on the departure key. If the crosshair leaves the key and returns, normal aim-line rules apply; a landed return line connects, and a non-landed return click is a missed link.
+- For a cross-word connector, stay observation starts when the next word appears. A leave-and-return entirely during `nextWordDelayMs` is not observable, so being back on the key at word appearance is treated as a stay.
+
+
+PERFECT WORD STACKING
+---------------------
+- Controlled by `perfectWordStackingEnabled` (default true). It only works while the straight-line system and word banking are both enabled. Turning it off gives the older behavior, where every finished word is eaten right away.
+- A word is perfect when every letter in it is joined to the next by a straight aim line or a same-key stay, AND the connector from its last letter to the next word's first letter is a straight line or a same-key stay. The line coming into the first letter of a word is not part of that word's own check.
+- When a word finishes with all of its own letters joined, it is held, not eaten. Whether it is perfect is not known until the next word's first correct click.
+- If that click lands a straight connector or is a same-key stay, the held word is confirmed and joins the stack. Its lines and outlines stay on screen. A connector line, when there is one, is part of the stack.
+- If that click has neither a straight connector nor a same-key stay, the held word was not perfect. The whole held stack, including that word, is eaten right then as one connected chain, and the new word starts fresh.
+- If a word finishes with any of its own letters not joined by a straight line or a same-key stay, that word and the whole held stack before it are eaten together when the word finishes, as one connected chain. A break in the middle of a word does not interrupt typing.
+- The stack is eaten exactly like a single word is: oldest line first at `wordBankConsumeRate`, outlines flash and disappear as the eating reaches them, and any connector lines between words are part of the chain.
+- Points are only banked when the stack is eaten. While words are held, the score does not change.
+- The stack has no size limit for now. The reusable aim line pool grows as needed. A size limit or difficulty setting can come later.
+- Turning stacking off while a perfect word is held eats it immediately. Turning word banking or the straight-line system off clears the held state as described in their own sections.

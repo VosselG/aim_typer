@@ -9,3 +9,5 @@ This is where I'll write any and all ideas down, but there's no guarantee that t
 - Consumption head — Give the disappearing edge of a consuming aim line a slightly brighter leading point as it travels from the movement start toward the landed endpoint. If this is implemented, the normal aim lines should sit around 75% opacity so the brighter consumption head can visibly stand out.
 
 - Score recoil memory — If several aim lines finish in quick succession, let the score's beat accumulate instead of fully resetting between completions. Apply the stacking to both depth and scale, with a maximum scale/pop limit so repeated completions cannot make the score grow excessively large.
+
+- Perfect word stacking. Words that are perfectly captured, meaning every letter had a straight aim line between it and the next, stay on screen after they are finished instead of being consumed. They only get consumed when the player breaks one of the aim lines. The goal is a really satisfying feel of stacking words without messing up the lines.

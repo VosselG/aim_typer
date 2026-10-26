@@ -37,13 +37,20 @@ const CONFIG = {
   // Straight-line movement / banking.
   straightLineEnabled: true,
   wordBankingEnabled: true, // true = successful stroke points bank when the current word completes.
+  perfectWordStackingEnabled: true, // true = perfectly connected words stay on screen and stack until a line breaks. Needs straightLineEnabled and wordBankingEnabled.
   wordBankConsumeRate: 30, // aim-line angular degrees consumed per second.
+  consumptionHeadOpacity: 1.0, // 0-1. Brightness of the leading point on the edge of a consuming aim line.
+  consumptionHeadLength: 1.5,  // degrees. Angular length of the bright leading point.
+  keyOutlinePoints: 1,         // points each clicked key outline adds when the eating reaches it.
+  keyOutlineFlashOpacity: 1.0, // 0-1. Outline brightness for the brief flash just before it disappears.
+  keyOutlineFlashMs: 100,      // ms. How long the outline flash lasts before the outline disappears.
   straightLineColor: "#ffffff",
   straightLineBrokenColor: "#555555",
   straightLineThickness: 2,       // px.
-  straightLineOpacity: 1.0,       // 0-1.
+  straightLineOpacity: 0.5,       // 0-1. Normal aim line brightness (kept below 1 so the consumption head stands out).
   straightLineBreakAngle: 15,     // degrees from the initial rendered movement direction.
-  straightLineStartSpeed: 40,    // deg/s. Minimum rendered outgoing speed when first leaving the previously clicked key.
+  straightLineFlickRequired: true, // true = enforce the raw physical flick gate. false = no flick gate.
+  straightLineFlickRawSpeed: 250, // mouse units/second. Average raw physical speed from fresh input to target entry.
   straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
   straightLineSettleSpeed: 6,     // deg/s. Falling to/below this can resolve the single movement burst.
   straightLineSettleConfirmMs: 35, // ms. Confirms low-speed target landings and final rendered full stops.
@@ -120,7 +127,7 @@ const words = [
   "grass", "music", "watch", "small", "large", "quick", "slow", "clean", "sharp", "soft",
   "white", "brown", "blue", "orange", "purple", "silver", "gold", "circle", "square", "line",
   "pixel", "code", "array", "input", "output", "button", "cursor", "window", "folder", "server",
-  "signal", "system", "object", "string", "number", "logic", "memory", "binary", "screen", "click",
+  "signal", "system", "object", "string", "number", "logic", "memory", "binary", "thread", "click",
   "write", "read", "build", "start", "finish", "clear", "press", "reset", "shift", "enter",
   "human", "focus", "learn", "think", "create", "simple", "random", "target", "letter", "typing"
 ];
@@ -140,6 +147,7 @@ const environmentWorld = document.getElementById("environmentWorld");
 const wordEl = document.getElementById("word");
 const keyboard = document.getElementById("keyboard");
 const confettiKeyboard = document.getElementById("confettiKeyboard");
+const outlineKeyboard = document.getElementById("outlineKeyboard");
 const activeKeyboard = document.getElementById("activeKeyboard");
 const environment = document.getElementById("environment");
 const confettiScreen = document.getElementById("confettiScreen");
@@ -159,6 +167,13 @@ let scoreBankBeatAnimation = null;
 let scoreBankScaleAnimation = null;
 let scoreBankBeatGeneration = 0;
 let appliedWordBankingEnabled = Boolean(CONFIG.wordBankingEnabled);
+let appliedPerfectWordStacking = Boolean(CONFIG.perfectWordStackingEnabled);
+// Perfect word stacking. A finished word whose own letters were all joined by
+// straight lines is held (not eaten) until the next word's first click shows
+// whether the connector line to it is straight too.
+let heldWordAwaitingConnector = false;
+// True once any letter after the first in the current word had no straight line.
+let currentWordHasMissedLink = false;
 
 const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
 const keyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
@@ -167,11 +182,14 @@ const keyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
 // so camera perspective is calculated once and remains identical for all of them.
 confettiKeyboard.innerHTML = keyboard.innerHTML;
 activeKeyboard.innerHTML = keyboard.innerHTML;
+outlineKeyboard.innerHTML = keyboard.innerHTML;
 
 const confettiKeys = [...confettiKeyboard.querySelectorAll("[data-key]")];
 const activeKeys = [...activeKeyboard.querySelectorAll("[data-key]")];
 const confettiKeyByLetter = new Map(confettiKeys.map((key) => [key.dataset.key, key]));
 const activeKeyByLetter = new Map(activeKeys.map((key) => [key.dataset.key, key]));
+const outlineKeys = [...outlineKeyboard.querySelectorAll("[data-key]")];
+const outlineKeyByLetter = new Map(outlineKeys.map((key) => [key.dataset.key, key]));
 
 // Cached base geometry for each key. Pop motion is derived from the same
 // rotations that make the curved key face the player, so the key extrudes
@@ -220,13 +238,28 @@ let landedExitTimer = 0;
 let lineArmSkipSamplesRemaining = 0;
 let lineArmRawDirX = 0;
 let lineArmRawDirY = 0;
+let lineRawGateActive = false;
+let lineRawDistance = 0;
+let lineRawStartTime = 0;
+let lineRawLastTime = 0;
+let lineRawAverageSpeed = 0;
+let lineRawQualified = false;
+let lineRawFinalEvaluated = false;
+let lineRawFinalPassed = false;
+let lineRawWasVisible = false;
 let lineDepartureKeyLetter = null;
 let hoveredTargetLetter = null;
 let hoverFrameId = 0;
 let hoverForcePending = false;
 let pendingNextWordDepartureKeyLetter = null;
+let lineArrivalLocked = false;
+let keyOutlineTokens = [];
+let nextKeyOutlineTokenId = 1;
+let lastClickOutlineToken = null;
+let lastCommittedLineRef = null;
+const keyOutlineStateByLetter = new Map();
 
-[...confettiKeys, ...activeKeys].forEach((key) => {
+[...confettiKeys, ...activeKeys, ...outlineKeys].forEach((key) => {
   key.tabIndex = -1;
   key.removeAttribute("aria-label");
 });
@@ -842,12 +875,19 @@ function clearArcGroupFadeTimer(group) {
   group.fadeTimer = 0;
 }
 
+function hideArcGroupHead(group) {
+  if (!group || !group.head) return;
+  group.head.style.opacity = "0";
+  group.head.style.width = "0px";
+}
+
 function clearArcGroupSegments(group) {
   if (!group) return;
   group.segments.forEach((segment) => {
     segment.style.opacity = "0";
     segment.style.width = "0px";
   });
+  hideArcGroupHead(group);
   group.activeSegmentCount = 0;
   group.element.classList.remove("is-broken");
   group.broken = false;
@@ -855,6 +895,12 @@ function clearArcGroupSegments(group) {
 
 function resetArcGroup(group, release = true) {
   if (!group) return;
+  // A line that is gone can no longer hold any key outline back.
+  if (group.lineRef) {
+    group.lineRef.started = true;
+    group.lineRef.finished = true;
+    group.lineRef = null;
+  }
   clearArcGroupFadeTimer(group);
   group.visualGeneration += 1;
   clearArcGroupSegments(group);
@@ -879,6 +925,8 @@ function createStraightLineArcGroup(segmentCount) {
     broken: false,
     fadeTimer: 0,
     visualGeneration: 0,
+    head: null,
+    lineRef: null,
     startYaw: null,
     startPitch: null,
     endYaw: null,
@@ -894,6 +942,15 @@ function createStraightLineArcGroup(segmentCount) {
     element.appendChild(segment);
     group.segments.push(segment);
   }
+
+  // One extra piece, appended last so it draws over the line. Used only as
+  // the bright leading point while an aim line is being consumed.
+  const head = document.createElement("div");
+  head.className = "straight-line-segment";
+  head.style.width = "0px";
+  head.style.opacity = "0";
+  element.appendChild(head);
+  group.head = head;
 
   straightLineWorldLayer.appendChild(element);
   return group;
@@ -913,7 +970,8 @@ function snapshotArcGroup(group) {
     startPitch: group.startPitch,
     endYaw: group.endYaw,
     endPitch: group.endPitch,
-    bankPoints: Math.max(0, Number(group.bankPoints) || 0)
+    bankPoints: Math.max(0, Number(group.bankPoints) || 0),
+    lineRef: group.lineRef || null
   };
 }
 
@@ -1086,6 +1144,108 @@ function hasStraightLineGeometry() {
   return [lineStartYaw, lineStartPitch, lineEndYaw, lineEndPitch].every(Number.isFinite);
 }
 
+// True when the centered crosshair, looking in this yaw/pitch, is over the
+// key's RESTING face (no pop). This uses the cached base geometry and the same
+// camera ray as the aim line shell, so it is visual-only: gameplay hit testing
+// still uses the live DOM (aimedKey).
+function aimInsideKeyBase(letter, yawDegrees, pitchDegrees) {
+  const geometry = keyGeometryByLetter.get(letter);
+  const model = geometry ? geometry.hitModel : null;
+  if (!model) return false;
+
+  const perspective = Number(CONFIG.perspective) || 600;
+  const yaw = degreesToRadians(yawDegrees);
+  const pitch = degreesToRadians(pitchDegrees);
+  const cosPitch = Math.cos(pitch);
+  const dx = cosPitch * Math.sin(yaw);
+  const dy = Math.sin(pitch);
+  const dz = -cosPitch * Math.cos(yaw);
+
+  const denominator = model.nx * dx + model.ny * dy + model.nz * dz;
+  if (denominator >= -1e-9) return false;
+
+  const t = (model.nx * model.cx + model.ny * model.cy + model.nz * (model.cz - perspective)) / denominator;
+  if (!(t > 0)) return false;
+
+  const hitX = t * dx - model.cx;
+  const hitY = t * dy - model.cy;
+  const hitZ = perspective + t * dz - model.cz;
+  const across = hitX * model.ux + hitY * model.uy + hitZ * model.uz;
+  const down = hitX * model.vx + hitY * model.vy + hitZ * model.vz;
+
+  return Math.abs(across) <= model.halfWidth && Math.abs(down) <= model.halfHeight;
+}
+
+// The two orientations must be on opposite sides of the key edge. Returns the
+// point closest to the edge on the `to` side, along the straight yaw/pitch path.
+function bisectKeyBoundary(letter, fromYaw, fromPitch, toYaw, toPitch) {
+  const fromInside = aimInsideKeyBase(letter, fromYaw, fromPitch);
+  let low = 0;
+  let high = 1;
+
+  for (let step = 0; step < 18; step += 1) {
+    const mid = (low + high) / 2;
+    const inside = aimInsideKeyBase(
+      letter,
+      fromYaw + (toYaw - fromYaw) * mid,
+      fromPitch + (toPitch - fromPitch) * mid
+    );
+    if (inside === fromInside) low = mid;
+    else high = mid;
+  }
+
+  return {
+    yaw: fromYaw + (toYaw - fromYaw) * high,
+    pitch: fromPitch + (toPitch - fromPitch) * high
+  };
+}
+
+// Where the stroke left the departure key's resting edge (drawing only).
+// Returns null when it cannot be found, and the caller keeps the old start.
+function findDepartureKeyEdge(letter, previousYaw, previousPitch, currentYaw, currentPitch) {
+  if (!letter) return null;
+  if (aimInsideKeyBase(letter, currentYaw, currentPitch)) return null;
+
+  if (aimInsideKeyBase(letter, previousYaw, previousPitch)) {
+    return bisectKeyBoundary(letter, previousYaw, previousPitch, currentYaw, currentPitch);
+  }
+
+  // The clicked key may still be easing back from its pop, so the live hit
+  // test can say "still on the key" for a few pixels after the crosshair has
+  // already left its resting face. Walk back along the stroke to that edge.
+  const deltaYaw = currentYaw - previousYaw;
+  const deltaPitch = currentPitch - previousPitch;
+  const length = Math.hypot(deltaYaw, deltaPitch);
+  if (!(length > 1e-9)) return null;
+
+  const dirYaw = deltaYaw / length;
+  const dirPitch = deltaPitch / length;
+  const stepDegrees = 0.05;
+  let outsideYaw = previousYaw;
+  let outsidePitch = previousPitch;
+
+  for (let step = 1; step <= 60; step += 1) {
+    const testYaw = previousYaw - dirYaw * stepDegrees * step;
+    const testPitch = previousPitch - dirPitch * stepDegrees * step;
+    if (aimInsideKeyBase(letter, testYaw, testPitch)) {
+      return bisectKeyBoundary(letter, testYaw, testPitch, outsideYaw, outsidePitch);
+    }
+    outsideYaw = testYaw;
+    outsidePitch = testPitch;
+  }
+
+  return null;
+}
+
+// Where the stroke first entered the target key's resting edge (drawing only).
+// The anchor is the last drawn end, which must still be outside the key.
+function findArrivalKeyEdge(letter, anchorYaw, anchorPitch, currentYaw, currentPitch) {
+  if (!letter) return null;
+  if (!aimInsideKeyBase(letter, currentYaw, currentPitch)) return null;
+  if (aimInsideKeyBase(letter, anchorYaw, anchorPitch)) return null;
+  return bisectKeyBoundary(letter, anchorYaw, anchorPitch, currentYaw, currentPitch);
+}
+
 function lineFacingBasis(start, end) {
   const segment = {
     x: end.x - start.x,
@@ -1133,7 +1293,7 @@ function lineFacingBasis(start, end) {
   return { xAxis, yAxis, zAxis, length };
 }
 
-function render3DSegment(element, start, end, overlap = 0) {
+function render3DSegment(element, start, end, overlap = 0, opacity = CONFIG.straightLineOpacity) {
   const basis = lineFacingBasis(start, end);
   if (!basis) {
     element.style.width = "0px";
@@ -1162,11 +1322,11 @@ function render3DSegment(element, start, end, overlap = 0) {
   element.style.transform =
     `translate3d(${renderStart.x}px, ${renderStart.y}px, ${renderStart.z}px) ` +
     `matrix3d(${matrix}) translate3d(0, ${-thickness / 2}px, 0)`;
-  element.style.opacity = String(clamp(CONFIG.straightLineOpacity, 0, 1));
+  element.style.opacity = String(clamp(opacity, 0, 1));
   return true;
 }
 
-function renderArcGroupRange(group, fromT = 0, toT = 1, broken = false) {
+function renderArcGroupRange(group, fromT = 0, toT = 1, broken = false, showHead = false) {
   if (!group || !group.inUse || !arcGroupHasGeometry(group)) return;
 
   clearArcGroupFadeTimer(group);
@@ -1218,6 +1378,20 @@ function renderArcGroupRange(group, fromT = 0, toT = 1, broken = false) {
   }
 
   group.activeSegmentCount = activeCount;
+
+  // Bright leading point on the consuming edge (the visible start of the range).
+  if (showHead && group.head) {
+    const headDegrees = Math.max(0.01, Number(CONFIG.consumptionHeadLength) || 1.5);
+    const headT = Math.min(1, headDegrees / rangeAngularSpan);
+    const headStart = aimWorldPointForOrientation(visibleStartYaw, visibleStartPitch);
+    const headEnd = aimWorldPointForOrientation(
+      visibleStartYaw + deltaYaw * headT,
+      visibleStartPitch + deltaPitch * headT
+    );
+    render3DSegment(group.head, headStart, headEnd, overlap, CONFIG.consumptionHeadOpacity);
+  } else {
+    hideArcGroupHead(group);
+  }
 }
 
 function renderArcGroup(group, broken = false) {
@@ -1253,7 +1427,11 @@ function updateStraightLineVisual() {
     (lineState === LINE_STATE.TRACKING || lineState === LINE_STATE.LANDED) &&
     hasStraightLineGeometry()
   ) {
-    renderStraightLineArc(false);
+    if (rawFlickGateVisible()) {
+      renderActiveLineIfAllowed();
+    } else if (activeArcGroup) {
+      hideArcGroupVisual(activeArcGroup, true);
+    }
   }
 }
 
@@ -1309,6 +1487,18 @@ function isAimedAtDepartureKey() {
   return Boolean(key && key.dataset.key === lineDepartureKeyLetter);
 }
 
+function resetRawFlickGate() {
+  lineRawGateActive = false;
+  lineRawDistance = 0;
+  lineRawStartTime = 0;
+  lineRawLastTime = 0;
+  lineRawAverageSpeed = 0;
+  lineRawQualified = false;
+  lineRawFinalEvaluated = false;
+  lineRawFinalPassed = false;
+  lineRawWasVisible = false;
+}
+
 function resetStraightLineData() {
   lineReferenceDirX = 0;
   lineReferenceDirY = 0;
@@ -1330,7 +1520,9 @@ function resetStraightLineData() {
   lineArmSkipSamplesRemaining = 0;
   lineArmRawDirX = 0;
   lineArmRawDirY = 0;
+  resetRawFlickGate();
   lineDepartureKeyLetter = null;
+  lineArrivalLocked = false;
 }
 
 function resetStraightLineToIdle() {
@@ -1422,6 +1614,12 @@ function armStraightLineFromFreshInput(event) {
   lineArmSkipSamplesRemaining = CONFIG.aimLerpEnabled
     ? boundedInteger(CONFIG.straightLineArmSkipSamples, 1, 0, 30)
     : 0;
+  resetRawFlickGate();
+  lineRawGateActive = Boolean(CONFIG.straightLineFlickRequired);
+  if (lineRawGateActive) {
+    lineRawStartTime = rawEventTime(event);
+    lineRawLastTime = lineRawStartTime;
+  }
   lineOriginYaw = cameraYaw;
   lineOriginPitch = cameraPitch;
   lineStartYaw = null;
@@ -1434,7 +1632,7 @@ function armStraightLineFromFreshInput(event) {
   syncRenderedAimSample();
 }
 
-function failStraightLineInitialFlick(reason = "slow-start") {
+function failStraightLineDeparture(reason = "invalid-start") {
   // No valid aim line existed yet, so this is a silent terminal failure for
   // the current target rather than a grey/broken-line fade.
   return breakStraightLine(reason, false);
@@ -1443,15 +1641,45 @@ function failStraightLineInitialFlick(reason = "slow-start") {
 function beginTrackingFromDepartureSample(deltaYaw, deltaPitch, magnitude, now) {
   if (lineState !== LINE_STATE.ARMED && lineState !== LINE_STATE.DEPARTURE) return false;
   if (!(magnitude > 0)) {
-    failStraightLineInitialFlick("invalid-start");
+    failStraightLineDeparture("invalid-start");
     return false;
   }
 
-  const startSpeed = Math.max(0, Number(CONFIG.straightLineStartSpeed) || 0);
-  if (renderedAimSpeed < startSpeed) {
-    failStraightLineInitialFlick("slow-start");
-    return false;
+  // Build the candidate geometry before deciding whether it may be shown. The
+  // visible line still starts on the departure key's resting edge so it
+  // connects to that key's outline.
+  const departureEdge = findDepartureKeyEdge(
+    lineDepartureKeyLetter,
+    cameraYaw - deltaYaw,
+    cameraPitch - deltaPitch,
+    cameraYaw,
+    cameraPitch
+  );
+
+  const candidateStartYaw = departureEdge ? departureEdge.yaw : cameraYaw;
+  const candidateStartPitch = departureEdge ? departureEdge.pitch : cameraPitch;
+  let candidateEndYaw = cameraYaw;
+  let candidateEndPitch = cameraPitch;
+
+  const startArrivalEdge = findArrivalKeyEdge(
+    currentRequiredLetter(),
+    candidateStartYaw,
+    candidateStartPitch,
+    cameraYaw,
+    cameraPitch
+  );
+
+  if (startArrivalEdge) {
+    candidateEndYaw = startArrivalEdge.yaw;
+    candidateEndPitch = startArrivalEdge.pitch;
   }
+
+  // The active target is popped, so the live hit test can enter it before its
+  // resting face is reachable. This fallback keeps a short link scorable
+  // without changing the resting-edge drawing rule.
+  const aimedAtTargetOnEntry = isAimedAtRequiredTarget();
+  const hasShortLinkSeed =
+    Boolean(startArrivalEdge) || (Boolean(departureEdge) && aimedAtTargetOnEntry);
 
   const dirX = deltaYaw / magnitude;
   const dirY = deltaPitch / magnitude;
@@ -1465,17 +1693,35 @@ function beginTrackingFromDepartureSample(deltaYaw, deltaPitch, magnitude, now) 
   lineLastValidDirX = dirX;
   lineLastValidDirY = dirY;
 
-  // The visible/scored aim line starts at the first rendered orientation that
-  // is already outside the departure key. No inside-key motion is included.
-  lineStartYaw = cameraYaw;
-  lineStartPitch = cameraPitch;
-  lineEndYaw = cameraYaw;
-  lineEndPitch = cameraPitch;
-  currentLineDistance = 0;
-  currentLinePoints = 0;
+  lineStartYaw = candidateStartYaw;
+  lineStartPitch = candidateStartPitch;
+  lineEndYaw = candidateEndYaw;
+  lineEndPitch = candidateEndPitch;
+  lineArrivalLocked = Boolean(startArrivalEdge);
+
+  // Short-link entry distance only. Normal lines keep the old zero start.
+  // If the resting arrival edge is known, this is the drawn bridge length.
+  // Otherwise it is the departure-edge-to-current fallback distance.
+  if (hasShortLinkSeed) {
+    currentLineDistance = Math.hypot(
+      candidateEndYaw - candidateStartYaw,
+      candidateEndPitch - candidateStartPitch
+    );
+    currentLinePoints =
+      currentLineDistance * Math.max(0, Number(CONFIG.straightLinePointsPerDegree) || 0);
+  } else {
+    currentLineDistance = 0;
+    currentLinePoints = 0;
+  }
 
   const settleSpeed = Math.max(0, Number(CONFIG.straightLineSettleSpeed) || 0);
   lineHasBeenAboveSettleSpeed = renderedAimSpeed > settleSpeed;
+
+  // If the first outside sample is already on the target, the raw gate's final
+  // target-entry check must run before any settle or landing can happen.
+  if (isAimedAtRequiredTarget()) {
+    if (!evaluateRawFlickGateAtTargetEntry()) return false;
+  }
 
   // There is no visible zero-length line on the departure sample itself. The
   // next valid rendered sample grows the line outward from this outside point.
@@ -1484,10 +1730,116 @@ function beginTrackingFromDepartureSample(deltaYaw, deltaPitch, magnitude, now) 
   return true;
 }
 
-function breakStraightLine(reason = "broken", showBroken = true) {
+function rawEventTime(event) {
+  const timestamp = Number(event?.timeStamp);
+  return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : performance.now();
+}
+
+function rawFlickSpeed() {
+  const elapsedMs = Math.max(1, lineRawLastTime - lineRawStartTime);
+  return lineRawDistance / (elapsedMs / 1000);
+}
+
+function rawFlickThreshold() {
+  const numeric = Number(CONFIG.straightLineFlickRawSpeed);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 250;
+  return numeric;
+}
+
+function rawFlickGateRequired() {
+  return CONFIG.straightLineFlickRequired !== false;
+}
+
+function rawFlickGateVisible() {
+  return !rawFlickGateRequired() || lineRawQualified || lineRawFinalPassed;
+}
+
+function rawFlickGateAllowsLanding() {
+  return !rawFlickGateRequired() ||
+    (lineRawFinalEvaluated && lineRawFinalPassed);
+}
+
+function recordRawFlickMovement(event) {
+  if (!lineRawGateActive || lineRawFinalEvaluated) return;
+  if (!rawFlickGateRequired()) return;
+
+  const rawX = Number(event?.movementX) || 0;
+  const rawY = Number(event?.movementY) || 0;
+  const distance = Math.hypot(rawX, rawY);
+  if (!(distance > 0)) return;
+
+  lineRawDistance += distance;
+  lineRawLastTime = Math.max(lineRawLastTime, rawEventTime(event));
+  lineRawAverageSpeed = rawFlickSpeed();
+}
+
+function renderActiveLineIfAllowed() {
+  if (!rawFlickGateVisible() || !hasStraightLineGeometry()) return false;
+  renderStraightLineArc(false);
+  lineRawWasVisible = true;
+  return true;
+}
+
+function failRawFlickGate(reason, wasVisible) {
+  lineRawGateActive = false;
+  breakStraightLine(reason, wasVisible, wasVisible);
+}
+
+function updateRawFlickGateForTracking() {
+  if (!rawFlickGateRequired()) return true;
+  if (!lineRawGateActive && !lineRawFinalEvaluated) return false;
+  if (lineRawFinalEvaluated) return lineRawFinalPassed;
+
+  lineRawAverageSpeed = rawFlickSpeed();
+
+  if (lineRawAverageSpeed >= rawFlickThreshold()) {
+    lineRawQualified = true;
+    return true;
+  }
+
+  if (lineRawQualified) {
+    failRawFlickGate("raw-flick-drop", lineRawWasVisible);
+    return false;
+  }
+
+  return false;
+}
+
+function evaluateRawFlickGateAtTargetEntry() {
+  if (!rawFlickGateRequired()) return true;
+  if (lineRawFinalEvaluated) return lineRawFinalPassed;
+
+  lineRawFinalEvaluated = true;
+  lineRawGateActive = false;
+  lineRawAverageSpeed = rawFlickSpeed();
+
+  const passed = lineRawAverageSpeed >= rawFlickThreshold();
+  lineRawFinalPassed = passed;
+
+  if (!passed) {
+    failRawFlickGate("raw-flick", lineRawWasVisible);
+    return false;
+  }
+
+  lineRawQualified = true;
+  if (!lineRawWasVisible && hasStraightLineGeometry()) {
+    renderStraightLineArc(false);
+    lineRawWasVisible = true;
+  }
+
+  return true;
+}
+
+function breakStraightLine(reason = "broken", showBroken = true, renderLastGeometry = true) {
   if (lineState === LINE_STATE.BROKEN) return;
 
+  // A never-visible raw-gate candidate must not paint a line when it breaks,
+  // even if it has valid hidden geometry.
+  lineRawGateActive = false;
+  const mayRenderLast =
+    renderLastGeometry && (!rawFlickGateRequired() || lineRawWasVisible);
   const hadVisibleLine =
+    mayRenderLast &&
     (lineState === LINE_STATE.TRACKING || lineState === LINE_STATE.LANDED) &&
     hasStraightLineGeometry();
 
@@ -1515,18 +1867,28 @@ function breakStraightLine(reason = "broken", showBroken = true) {
 function landStraightLine(timestamp = performance.now()) {
   if (lineState !== LINE_STATE.TRACKING) return false;
 
+  if (!lineRawFinalEvaluated && isAimedAtRequiredTarget()) {
+    if (!evaluateRawFlickGateAtTargetEntry()) return false;
+  }
+
+  if (!rawFlickGateAllowsLanding()) return false;
+
   clearSettleCandidateTimer();
   clearRenderedAimIdleTimer();
 
-  lineEndYaw = cameraYaw;
-  lineEndPitch = cameraPitch;
+  // Once the line has reached the target's edge, that edge stays the end.
+  if (!lineArrivalLocked) {
+    lineEndYaw = cameraYaw;
+    lineEndPitch = cameraPitch;
+  }
   landedLinePoints = Math.max(0, currentLinePoints);
   landedIncomingDirX = lineLastValidDirX || lineReferenceDirX;
   landedIncomingDirY = lineLastValidDirY || lineReferenceDirY;
   landedAtTime = Number.isFinite(timestamp) ? timestamp : performance.now();
   lineState = LINE_STATE.LANDED;
+  lineRawGateActive = false;
 
-  renderStraightLineArc(false);
+  renderActiveLineIfAllowed();
   return true;
 }
 
@@ -1575,9 +1937,10 @@ function resolveStraightLineFullStop(
   // Full rendered stillness makes the current camera orientation the actual
   // endpoint. Tiny below-min-step tail movement can therefore finish before
   // an off-target attempt is finally declared broken.
-  lineEndYaw = cameraYaw;
-  lineEndPitch = cameraPitch;
-  renderStraightLineArc(false);
+  if (!lineArrivalLocked) {
+    lineEndYaw = cameraYaw;
+    lineEndPitch = cameraPitch;
+  }
 
   breakStraightLine("settled-off-target", true);
   return true;
@@ -1747,7 +2110,7 @@ function sampleRenderedAim(timestamp = performance.now()) {
     // create a line from open space.
     if (!stillOnDepartureKey) {
       if (!(magnitude >= minStep) || !(magnitude > 0)) {
-        failStraightLineInitialFlick("slow-start");
+        failStraightLineDeparture("invalid-start");
         return;
       }
 
@@ -1761,7 +2124,7 @@ function sampleRenderedAim(timestamp = performance.now()) {
       if (hasArmDirection) {
         const armDot = lineArmRawDirX * dirX + lineArmRawDirY * dirY;
         if (armDot < 0.5) {
-          failStraightLineInitialFlick("residual-exit");
+          failStraightLineDeparture("residual-exit");
           return;
         }
       }
@@ -1826,7 +2189,7 @@ function sampleRenderedAim(timestamp = performance.now()) {
     // movement is smaller than straightLineMinStep; otherwise a slow exit could
     // be followed by later acceleration and incorrectly earn a second chance.
     if (!(magnitude > 0)) {
-      failStraightLineInitialFlick("invalid-start");
+      failStraightLineDeparture("invalid-start");
       return;
     }
 
@@ -1836,6 +2199,14 @@ function sampleRenderedAim(timestamp = performance.now()) {
 
   // TRACKING
   if (magnitude < minStep) {
+    if (!lineRawFinalEvaluated && isAimedAtRequiredTarget()) {
+      if (!evaluateRawFlickGateAtTargetEntry()) return;
+    }
+    if (lineState !== LINE_STATE.TRACKING) return;
+
+    const gateVisible = updateRawFlickGateForTracking();
+    if (lineState !== LINE_STATE.TRACKING) return;
+    if (gateVisible) renderActiveLineIfAllowed();
     updateSettleCandidate(now);
     return;
   }
@@ -1861,13 +2232,39 @@ function sampleRenderedAim(timestamp = performance.now()) {
   currentLinePoints = currentLineDistance * Math.max(0, Number(CONFIG.straightLinePointsPerDegree) || 0);
   lineLastValidDirX = dirX;
   lineLastValidDirY = dirY;
-  lineEndYaw = cameraYaw;
-  lineEndPitch = cameraPitch;
+
+  // The drawn line grows with the crosshair until it reaches the target key's
+  // resting edge, then stays there. Distance and points keep counting exactly
+  // as before; only the drawing stops at the edge.
+  if (!lineArrivalLocked) {
+    const arrivalEdge = findArrivalKeyEdge(
+      currentRequiredLetter(),
+      lineEndYaw,
+      lineEndPitch,
+      cameraYaw,
+      cameraPitch
+    );
+    if (arrivalEdge) {
+      lineEndYaw = arrivalEdge.yaw;
+      lineEndPitch = arrivalEdge.pitch;
+      lineArrivalLocked = true;
+    } else {
+      lineEndYaw = cameraYaw;
+      lineEndPitch = cameraPitch;
+    }
+  }
 
   const settleSpeed = Math.max(0, Number(CONFIG.straightLineSettleSpeed) || 0);
   if (renderedAimSpeed > settleSpeed) lineHasBeenAboveSettleSpeed = true;
 
-  renderStraightLineArc(false);
+  if (!lineRawFinalEvaluated && isAimedAtRequiredTarget()) {
+    if (!evaluateRawFlickGateAtTargetEntry()) return;
+  }
+  if (lineState !== LINE_STATE.TRACKING) return;
+
+  const gateVisible = updateRawFlickGateForTracking();
+  if (lineState !== LINE_STATE.TRACKING) return;
+  if (gateVisible) renderActiveLineIfAllowed();
   updateSettleCandidate(now);
 }
 
@@ -1888,6 +2285,9 @@ function commitLandedStrokeToCurrentWord() {
     group.committed = true;
     group.broken = false;
     group.element.classList.remove("is-broken");
+    // Lets key outlines know when the eating reaches or leaves this line.
+    group.lineRef = { started: false, finished: false };
+    lastCommittedLineRef = group.lineRef;
     renderArcGroup(group, false);
     if (!committedWordArcs.includes(group)) committedWordArcs.push(group);
     activeArcGroup = null;
@@ -1970,6 +2370,15 @@ function renderSequentialWordBankBatch(batch) {
     const group = entry.group;
     if (!group.inUse || !arcGroupHasGeometry(group)) return;
 
+    // The eating has reached the start of this line.
+    if (
+      group.lineRef &&
+      Math.max(0, Number(batch.consumedDegrees) || 0) >=
+        Math.max(0, Number(entry.consumeStartDegrees) || 0) - 1e-9
+    ) {
+      group.lineRef.started = true;
+    }
+
     const entryProgress = sequentialWordBankEntryProgress(batch, index);
     if (entryProgress >= 1 - 1e-9) {
       releaseArcGroup(group);
@@ -1983,7 +2392,7 @@ function renderSequentialWordBankBatch(batch) {
       return;
     }
 
-    renderArcGroupRange(group, entryProgress, 1, false);
+    renderArcGroupRange(group, entryProgress, 1, false, true);
   });
 }
 
@@ -2022,6 +2431,7 @@ function finishAllWordBankTransfersImmediately() {
   }
 
   scoreDisplayOverride = null;
+  updateKeyOutlineReleases();
   updateScoreDisplay();
 }
 
@@ -2081,6 +2491,7 @@ function updateWordBankTransfers(timestamp) {
     wordBankTransfers = remaining;
   }
 
+  updateKeyOutlineReleases();
   computeWordBankTransferScoreOverride();
   updateScoreDisplay();
 
@@ -2102,11 +2513,186 @@ function ensureWordBankTransferLoop() {
   });
 }
 
+// ------------------------------------------------------------
+// Clicked key outlines
+// Every correct click puts an outline on that key. An outline stays until the
+// eating of the finished word's lines reaches it, flashes, then disappears.
+// Each outline is worth keyOutlinePoints, added when it flashes.
+// ------------------------------------------------------------
+function keyOutlineLetterState(letter) {
+  let state = keyOutlineStateByLetter.get(letter);
+  if (!state) {
+    state = { holds: 0, flashTimer: 0, generation: 0 };
+    keyOutlineStateByLetter.set(letter, state);
+  }
+  return state;
+}
+
+function holdKeyOutline(letter) {
+  const element = outlineKeyByLetter.get(letter);
+  if (!element) return;
+
+  const state = keyOutlineLetterState(letter);
+  state.holds += 1;
+  state.generation += 1;
+  if (state.flashTimer) {
+    window.clearTimeout(state.flashTimer);
+    state.flashTimer = 0;
+  }
+  element.classList.remove("is-flashing");
+  element.classList.add("has-outline");
+}
+
+function flashAndReleaseKeyOutline(letter) {
+  const element = outlineKeyByLetter.get(letter);
+  if (!element) return;
+
+  const state = keyOutlineLetterState(letter);
+  state.holds = Math.max(0, state.holds - 1);
+  state.generation += 1;
+  const generation = state.generation;
+  if (state.flashTimer) {
+    window.clearTimeout(state.flashTimer);
+    state.flashTimer = 0;
+  }
+
+  const finish = () => {
+    state.flashTimer = 0;
+    if (generation !== state.generation) return;
+    element.classList.remove("is-flashing");
+    // The same key can hold more than one outline at once. It looks like one
+    // outline and only disappears when the last one is released.
+    if (state.holds <= 0) element.classList.remove("has-outline");
+  };
+
+  const flashMs = Math.max(0, Number(CONFIG.keyOutlineFlashMs) || 0);
+  element.classList.add("is-flashing");
+  if (flashMs <= 0) {
+    finish();
+    return;
+  }
+  state.flashTimer = window.setTimeout(finish, flashMs);
+}
+
+function clearAllKeyOutlineVisuals() {
+  keyOutlineStateByLetter.forEach((state) => {
+    if (state.flashTimer) window.clearTimeout(state.flashTimer);
+    state.flashTimer = 0;
+    state.holds = 0;
+    state.generation += 1;
+  });
+  outlineKeys.forEach((element) => {
+    element.classList.remove("has-outline", "is-flashing");
+  });
+}
+
+function keyOutlineTokenReady(token) {
+  const arrival = token.arrivalLine;
+  const departure = token.departureLine;
+
+  // The line that reached this key must be fully eaten.
+  if (arrival && !arrival.finished) return false;
+
+  // The line that leaves this key must have started being eaten. Inside a
+  // word it is unknown until the next correct click.
+  if (!token.departureResolved) return false;
+  if (departure && !departure.started) return false;
+
+  // No line touches this key: it goes when its word's eating is finished.
+  if (!arrival && !departure) return !token.batch || token.batch.complete;
+  return true;
+}
+
+function updateKeyOutlineReleases() {
+  if (keyOutlineTokens.length === 0) return;
+
+  const stillHeld = [];
+  let creditedPoints = 0;
+  let releasedAny = false;
+
+  keyOutlineTokens.forEach((token) => {
+    if (token.wordCompleted && keyOutlineTokenReady(token)) {
+      creditedPoints += token.points;
+      releasedAny = true;
+      flashAndReleaseKeyOutline(token.letter);
+      return;
+    }
+    stillHeld.push(token);
+  });
+
+  if (!releasedAny) return;
+
+  keyOutlineTokens = stillHeld;
+  bankedScore += creditedPoints;
+  computeWordBankTransferScoreOverride();
+  updateScoreDisplay();
+}
+
+function finalizeCompletedWordKeyOutlines(tokens, batch) {
+  tokens.forEach((token) => {
+    token.wordCompleted = true;
+    token.batch = batch || null;
+    // The last key of the word does not wait for the next word's line. It
+    // flashes away when the eating reaches it, like every other key.
+    if (!token.departureResolved) {
+      token.departureResolved = true;
+      token.departureLine = null;
+    }
+  });
+  updateKeyOutlineReleases();
+}
+
+function releaseAllKeyOutlines(creditCurrentWord = false) {
+  let creditedPoints = 0;
+  keyOutlineTokens.forEach((token) => {
+    if (token.wordCompleted || creditCurrentWord) creditedPoints += token.points;
+  });
+
+  keyOutlineTokens = [];
+  lastClickOutlineToken = null;
+  clearAllKeyOutlineVisuals();
+
+  if (creditedPoints > 0) bankedScore += creditedPoints;
+  computeWordBankTransferScoreOverride();
+  updateScoreDisplay();
+}
+
+function registerCorrectClickKeyOutline(letter, lineRef) {
+  if (!CONFIG.straightLineEnabled || !CONFIG.wordBankingEnabled) {
+    lastClickOutlineToken = null;
+    return;
+  }
+
+  // This click settles whether the previous key got an outgoing line.
+  const previousToken = lastClickOutlineToken;
+  if (previousToken && !previousToken.departureResolved) {
+    previousToken.departureResolved = true;
+    previousToken.departureLine = lineRef || null;
+  }
+
+  const token = {
+    id: nextKeyOutlineTokenId++,
+    letter,
+    points: Math.max(0, Number(CONFIG.keyOutlinePoints) || 0),
+    arrivalLine: lineRef || null,
+    departureLine: null,
+    departureResolved: false,
+    wordCompleted: false,
+    batch: null
+  };
+
+  keyOutlineTokens.push(token);
+  lastClickOutlineToken = token;
+  holdKeyOutline(letter);
+  updateKeyOutlineReleases();
+}
+
 function beginCompletedWordBankTransfer() {
   if (!CONFIG.wordBankingEnabled) return 0;
 
   const points = Math.max(0, pendingWordPoints);
   const aimLineGroups = committedWordArcs.filter((group) => group?.inUse);
+  const completedWordOutlineTokens = keyOutlineTokens.filter((token) => !token.wordCompleted);
 
   // Detach completed-word ownership immediately so the next word can begin
   // on the existing schedule while this old word continues banking visually.
@@ -2119,6 +2705,7 @@ function beginCompletedWordBankTransfer() {
       computeWordBankTransferScoreOverride();
       updateScoreDisplay();
     }
+    finalizeCompletedWordKeyOutlines(completedWordOutlineTokens, null);
     return points;
   }
 
@@ -2129,6 +2716,7 @@ function beginCompletedWordBankTransfer() {
     aimLineGroups.forEach((group) => releaseArcGroup(group));
     computeWordBankTransferScoreOverride();
     updateScoreDisplay();
+    finalizeCompletedWordKeyOutlines(completedWordOutlineTokens, null);
     return points;
   }
 
@@ -2171,6 +2759,7 @@ function beginCompletedWordBankTransfer() {
     aimLineGroups.forEach((group) => releaseArcGroup(group));
     computeWordBankTransferScoreOverride();
     updateScoreDisplay();
+    finalizeCompletedWordKeyOutlines(completedWordOutlineTokens, null);
     return points;
   }
 
@@ -2190,6 +2779,7 @@ function beginCompletedWordBankTransfer() {
   // fully visible until the fixed-rate consumed distance reaches its turn.
   renderSequentialWordBankBatch(batch);
   wordBankTransfers.push(batch);
+  finalizeCompletedWordKeyOutlines(completedWordOutlineTokens, batch);
   computeWordBankTransferScoreOverride();
   updateScoreDisplay();
   ensureWordBankTransferLoop();
@@ -2233,6 +2823,11 @@ function setAimTyperStraightLine(enabled) {
     finishAllWordBankTransfersImmediately();
     pendingWordPoints = 0;
     clearCommittedWordArcs();
+    // Outlines of finished words keep their earned points. Outlines of the
+    // word in progress are cleared with that word's pending points.
+    releaseAllKeyOutlines(false);
+    heldWordAwaitingConnector = false;
+    currentWordHasMissedLink = false;
   }
 
   // Enabling mid-target intentionally does not create a free incoming stroke.
@@ -2554,7 +3149,11 @@ function setAimTyperAimLerp(enabled) {
 window.setAimTyperAimLerp = setAimTyperAimLerp;
 
 function copyWarpToOverlays(letter, z, pitch, yaw) {
-  const overlayKeys = [confettiKeyByLetter.get(letter), activeKeyByLetter.get(letter)];
+  const overlayKeys = [
+    confettiKeyByLetter.get(letter),
+    activeKeyByLetter.get(letter),
+    outlineKeyByLetter.get(letter)
+  ];
 
   overlayKeys.forEach((overlayKey) => {
     if (!overlayKey) return;
@@ -2562,6 +3161,32 @@ function copyWarpToOverlays(letter, z, pitch, yaw) {
     overlayKey.style.setProperty("--warp-pitch", `${pitch}deg`);
     overlayKey.style.setProperty("--warp-yaw", `${yaw}deg`);
   });
+}
+
+// Resting layout box of a key (no warp, no pop) in viewport px, found from its
+// row. Keys share a row evenly (flex: 1 1 0). offsetLeft/offsetTop are not used
+// because a 3D row can be the key's offset parent, which drops the row's own
+// position inside the keyboard.
+function restingKeyLayoutBox(key) {
+  const row = key.parentElement;
+  const rowRect = row.getBoundingClientRect();
+  const rowStyle = window.getComputedStyle(row);
+  const paddingLeft = parseFloat(rowStyle.paddingLeft) || 0;
+  const paddingRight = parseFloat(rowStyle.paddingRight) || 0;
+  const gap = parseFloat(rowStyle.columnGap) || 0;
+  const count = Math.max(1, row.children.length);
+  const index = Math.max(0, Array.prototype.indexOf.call(row.children, key));
+  const keyWidth = Math.max(
+    0,
+    (rowRect.width - paddingLeft - paddingRight - gap * (count - 1)) / count
+  );
+
+  return {
+    centerX: rowRect.left + paddingLeft + index * (keyWidth + gap) + keyWidth / 2,
+    centerY: rowRect.top + rowRect.height / 2,
+    halfWidth: keyWidth / 2,
+    halfHeight: rowRect.height / 2
+  };
 }
 
 function warpKeys() {
@@ -2579,6 +3204,9 @@ function warpKeys() {
   const centerY = keyboardRect.top + keyboardRect.height / 2;
   const halfWidth = keyboardRect.width / 2 || 1;
   const halfHeight = keyboardRect.height / 2 || 1;
+  const worldRect = world.getBoundingClientRect();
+  const worldCenterX = worldRect.left + worldRect.width / 2;
+  const worldCenterY = worldRect.top + worldRect.height / 2;
 
   letterKeys.forEach((key) => {
     const rect = key.getBoundingClientRect();
@@ -2596,13 +3224,40 @@ function warpKeys() {
     const z = xDepth + yDepth;
     const normal = localNormalFromWarp(keyPitch, keyYaw);
 
+    // Resting face of the key in world space (relative to the world center),
+    // used only to draw aim lines exactly to and from the key edges.
+    const keyYawRadians = degreesToRadians(keyYaw);
+    const keyPitchRadians = degreesToRadians(keyPitch);
+    const sinYaw = Math.sin(keyYawRadians);
+    const cosYaw = Math.cos(keyYawRadians);
+    const sinPitch = Math.sin(keyPitchRadians);
+    const cosPitch = Math.cos(keyPitchRadians);
+    const layoutBox = restingKeyLayoutBox(key);
+    const hitModel = {
+      cx: layoutBox.centerX - worldCenterX,
+      cy: layoutBox.centerY - worldCenterY,
+      cz: z,
+      ux: cosYaw,
+      uy: sinYaw * sinPitch,
+      uz: -sinYaw * cosPitch,
+      vx: 0,
+      vy: cosPitch,
+      vz: sinPitch,
+      nx: normal.x,
+      ny: normal.y,
+      nz: normal.z,
+      halfWidth: layoutBox.halfWidth,
+      halfHeight: layoutBox.halfHeight
+    };
+
     keyGeometryByLetter.set(key.dataset.key, {
       warpZ: z,
       pitch: keyPitch,
       yaw: keyYaw,
       normalX: normal.x,
       normalY: normal.y,
-      normalZ: normal.z
+      normalZ: normal.z,
+      hitModel
     });
 
     key.style.setProperty("--warp-z", `${z}px`);
@@ -2634,13 +3289,26 @@ function applyConfig() {
       pendingWordPoints = 0;
     }
     clearCommittedWordArcs();
+    // Banking is off: nothing waits to be eaten, so every outline pays out now.
+    releaseAllKeyOutlines(true);
+    heldWordAwaitingConnector = false;
     scoreDisplayOverride = null;
     updateScoreDisplay();
   } else if (!appliedWordBankingEnabled && nextWordBankingEnabled) {
     pendingWordPoints = 0;
     clearCommittedWordArcs();
+    releaseAllKeyOutlines(false);
+    heldWordAwaitingConnector = false;
   }
   appliedWordBankingEnabled = nextWordBankingEnabled;
+
+  // Turning stacking off while a perfect word is being held: eat it now.
+  const nextPerfectWordStacking = Boolean(CONFIG.perfectWordStackingEnabled);
+  if (appliedPerfectWordStacking && !nextPerfectWordStacking && heldWordAwaitingConnector) {
+    heldWordAwaitingConnector = false;
+    if (nextWordBankingEnabled) beginCompletedWordBankTransfer();
+  }
+  appliedPerfectWordStacking = nextPerfectWordStacking;
 
   root.style.setProperty("--perspective", `${CONFIG.perspective}px`);
   root.style.setProperty("--camera-z", `${CONFIG.perspective}px`);
@@ -2669,6 +3337,10 @@ function applyConfig() {
   root.style.setProperty(
     "--straight-line-opacity",
     String(clamp(CONFIG.straightLineOpacity, 0, 1))
+  );
+  root.style.setProperty(
+    "--key-outline-flash-opacity",
+    String(clamp(CONFIG.keyOutlineFlashOpacity, 0, 1))
   );
   root.style.setProperty(
     "--straight-line-fade-duration",
@@ -2718,9 +3390,10 @@ function applyConfig() {
   if (
     activeArcGroup &&
     (lineState === LINE_STATE.TRACKING || lineState === LINE_STATE.LANDED) &&
-    hasStraightLineGeometry()
+    hasStraightLineGeometry() &&
+    rawFlickGateVisible()
   ) {
-    renderStraightLineArc(false);
+    renderActiveLineIfAllowed();
   } else if (activeArcGroup) {
     hideArcGroupVisual(activeArcGroup, true);
   }
@@ -2734,6 +3407,28 @@ function aimedKey() {
   const y = window.innerHeight / 2;
   const element = document.elementFromPoint(x, y);
   return element ? element.closest("#keyboard .key") : null;
+}
+
+function perfectWordStackingActive() {
+  return Boolean(
+    CONFIG.perfectWordStackingEnabled &&
+    CONFIG.straightLineEnabled &&
+    CONFIG.wordBankingEnabled
+  );
+}
+
+// A same-key transition where the crosshair never left the departure key is
+// connected without an aim line. Leaving and returning still follows the normal
+// line rules because the state has moved past WAITING/ARMED/DEPARTURE.
+function isSameKeyStay(letter) {
+  return Boolean(
+    CONFIG.straightLineEnabled &&
+    letter &&
+    lineDepartureKeyLetter === letter &&
+    (lineState === LINE_STATE.WAITING ||
+      lineState === LINE_STATE.ARMED ||
+      lineState === LINE_STATE.DEPARTURE)
+  );
 }
 
 function fireAtCrosshair() {
@@ -2750,14 +3445,49 @@ function fireAtCrosshair() {
   if (!isCorrectTarget) return;
 
   const clickedLetter = key.dataset.key;
+  const stackingActive = perfectWordStackingActive();
+  const isFirstLetterOfWord = typed.length === 0;
+  const stayedOnSameKey = isSameKeyStay(clickedLetter);
   burstConfetti(key);
+  lastCommittedLineRef = null;
   consumeStraightLineForCorrectClick();
+  const committedLineRef = lastCommittedLineRef;
+  lastCommittedLineRef = null;
   const result = pressLetter(clickedLetter);
 
   if (!result.correct) return;
 
+  if (stackingActive) {
+    if (isFirstLetterOfWord) {
+      // This click settles the connector line from the previous word.
+      currentWordHasMissedLink = false;
+      if (heldWordAwaitingConnector) {
+        heldWordAwaitingConnector = false;
+        // No straight connector and no same-key stay: the held word was not
+        // perfect after all, so the whole held stack is eaten now as one
+        // connected set. This click starts fresh, so its outline is added after
+        // the stack is handed off.
+        if (!committedLineRef && !stayedOnSameKey) beginCompletedWordBankTransfer();
+      }
+    } else if (!committedLineRef && !stayedOnSameKey) {
+      currentWordHasMissedLink = true;
+    }
+  }
+
+  // Every correct click leaves an outline on that key.
+  registerCorrectClickKeyOutline(clickedLetter, committedLineRef);
+
   if (result.completed) {
-    if (CONFIG.wordBankingEnabled) beginCompletedWordBankTransfer();
+    if (stackingActive && !currentWordHasMissedLink) {
+      // Every letter in this word was joined by a straight line or a same-key
+      // stay. Keep it, and everything stacked before it, on screen until the
+      // connector is known.
+      heldWordAwaitingConnector = true;
+    } else if (CONFIG.wordBankingEnabled) {
+      // Eats this word together with any stack held before it.
+      beginCompletedWordBankTransfer();
+      heldWordAwaitingConnector = false;
+    }
     // The next word may only create an aim-line opportunity if the crosshair
     // is still occupying this exact clicked key when that word appears.
     pendingNextWordDepartureKeyLetter = clickedLetter;
@@ -2773,6 +3503,7 @@ document.addEventListener("mousemove", (event) => {
   // A new target waits for fresh physical input so residual lerp motion from
   // the previous flick cannot accidentally start the next scoring line.
   armStraightLineFromFreshInput(event);
+  recordRawFlickMovement(event);
 
   if (CONFIG.aimLerpEnabled) {
     targetCameraYaw = clamp(
