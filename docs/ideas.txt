@@ -14,4 +14,4 @@ This is where I'll write any and all ideas down, but there's no guarantee that t
 
 - Make the keyboard and the buttons noticeably bigger, and with every word, the buttons shrink, and the outline of each clicked key ends up being enclosed inside the previous one, so the more we stack letters, the more layers end up showing up as outlines for that specific key.
 
-- Make the creation of a straight line produce a repeating clicking sound, which would make it tactile and satisfying.
+- Make the creation of a straight line produce a repeating clicking sound, which would make it tactile and satisfying, it would repeat depending on the movement, like a mechanical tangible mechanism.
