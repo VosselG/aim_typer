@@ -70,7 +70,7 @@ const CONFIG = {
 
   // Aim-line tick sound (procedural Web Audio).
   soundEnabled: true,            // true/false. Master toggle for all procedural sound.
-  soundVolume: 0.15,             // 0-1. Peak loudness of one tick.
+  soundVolume: 0.5,             // 0-1. Peak loudness of one tick.
   soundTickSpacingDegrees: 2,        // degrees of drawn line per tick at steady speed, so tick rate = line speed / this. Smaller = more ticks.
   soundTickPitchHz: 1000,        // Hz. Center frequency of the click (bandpass).
   soundTickPitchVariation: 0.15, // 0-1. Random +/- spread so ticks do not sound identical.
