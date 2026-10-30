@@ -66,30 +66,6 @@ Words and typing logic
 - Never implement pop by appending transforms repeatedly; calculate final offsets from cached base geometry so repeated letters cannot accumulate drift.
 - keyPopDuration is configurable and currently defaults to 0.25 seconds.
 
-Confetti / symbol burst
------------------------
-- A correct click on the active white key creates a small symbol burst from behind that key.
-- Confetti must render in front of grey and dark-grey inactive keys. It must never disappear behind them.
-- Confetti exists in the keyboard/world coordinate space and must move with the 3D keyboard/camera view; it must never track or stay attached to the screen-space cursor/crosshair.
-- Confetti may be occluded by the white active target so it appears to emerge from behind the active button.
-- Symbols shoot outward to the sides with an ease-out burst, then drift downward slowly while fading away.
-- Current symbols: ["*"] only.
-- Current colors only:
-  - pale green: #c9f7c5
-  - pale yellow: #fff3b0
-  - pale blue: #bfe8ff
-- Confetti can be globally enabled/disabled with `confettiEnabled` in CONFIG. Runtime iteration may use `setAimTyperConfetti(true)` or `setAimTyperConfetti(false)` from DevTools.
-- Current confetti parameters:
-  confettiEnabled: false
-  confettiCount: 3
-  confettiShootDistance: 64
-  confettiShootDuration: 0.18
-  confettiFloatDistance: 34
-  confettiFloatDuration: 0.85
-  confettiFontSize: 64
-  confettiSymbols: ["*"]
-  confettiColors: ["#c9f7c5", "#fff3b0", "#bfe8ff"]
-
 Current 3D parameters
 ---------------------
 - perspective: 600
@@ -116,17 +92,16 @@ Design intent
 - Avoid turning the experience into an aim benchmark, test, challenge, or performance evaluation by default.
 - Favor sensation, rhythm, feedback, and playful interaction over external rewards or pressure.
 
+Removed features
+----------------
+- Confetti / symbol burst was removed in 0.7.0 (plan 025), along with its CONFIG values, overlay layers, screen layer, and `setAimTyperConfetti`. Do not reintroduce it unless the user explicitly asks.
+
 3D world and visual layer architecture
 --------------------------------------
 - The accepted keyboard/gameplay CSS 3D world is authoritative and must not have its perspective, transform origin, or curvature changed by rendering fixes.
 - Mouse-look camera state is a single yaw/pitch source of truth. Any synchronized visual world must receive the exact same camera transform string; no layer may invent its own camera math.
 - The keyboard remains in its original CSS 3D world so its perspective is unchanged.
 - The environment enclosure renders in a separate non-interactive synchronized 3D world behind gameplay. This separation exists specifically so enclosure geometry cannot alter the keyboard's 3D rendering context.
-- The confetti proxy anchors remain inside the keyboard/world coordinate system. They are invisible and exist only to provide correct world-space projection.
-- Visible confetti glyphs are composited in a fixed screen layer above gameplay, but their position is recalculated every animation frame from those world-space anchors. This is allowed only because it preserves world anchoring while forcing reliable render order.
-- Confetti must never use the cursor/crosshair as its position source and must never stay fixed to the screen while the camera moves.
-- Grey/dark-grey and preview keys must never occlude confetti.
-- The active white target is the only key allowed to visually occlude confetti; visible glyphs are masked while intersecting the active key.
 - Do not reintroduce sibling keyboard worlds, isolation, flattening, or other stacking fixes that alter the accepted keyboard perspective.
 
 3D environment enclosure
@@ -183,7 +158,7 @@ GRID CELL TERMINATION
 
 RENDERING PERFORMANCE
 ---------------------
-- The overlay keyboard copies (outline, confetti, active) carry no text content. Overlay visuals use `data-key` and pseudo-elements only.
+- The overlay keyboard copies (outline, active) carry no text content. Overlay visuals use `data-key` and pseudo-elements only.
 - Do not reintroduce per-line DOM elements for the box wall grids.
 - These were measured and rejected as performance fixes (plan 022): crosshair blend change, removing `will-change` on keys, hiding unused aim-line segments, flattening idle overlay keys (worse), and `display: block` key letters (worse). Do not reapply them as performance fixes without new measurements.
 
@@ -299,6 +274,19 @@ FONT
 - Keep `assets/fonts/` present as the project font-assets location.
 - The distributed build does not bundle font binaries; JetBrains Mono is requested through Google Fonts and falls back cleanly when unavailable.
 
+AIM LINE TICK SOUND
+-------------------
+- The tick rate follows the speed of the drawn aim line: a faster line ticks more often, a slower one less often, and a line slower than `soundTickMinSpeedDegPerSec` or stopped is silent.
+- Ticks come from a rate-driven ticker, not from distance crossings: the line speed is measured each render, smoothed with `soundTickSpeedSmoothingMs`, turned into a rate (speed / `soundTickSpacingDegrees`, capped by `soundTickMinGapMs`), and a phase accumulator places evenly spaced ticks inside each frame. Do not go back to firing whole ticks per frame from distance.
+- When the line first appears it plays exactly one tick (so short neighbor-key lines still click once) and never replays the length that appeared with it.
+- A tick that would play more than a short lookahead (80 ms) in the future is dropped, never queued. Ticks are always in order.
+- Scheduling follows the high-resolution clock locked to the freshest audio time, not raw `AudioContext.currentTime`.
+- Sound is generated procedurally with the Web Audio API. No audio files, libraries, or assets.
+- Ticks only play for the active line while it is visible. Hidden candidates, broken lines, committed lines, and consumption are silent.
+- The audio context is created or resumed on the first user click. If audio is unavailable, the game runs unchanged and silently.
+- Sound never affects scoring, gate decisions, line state, or timing, and carries no judgement.
+- `soundEnabled`, `soundVolume`, `soundTickSpacingDegrees`, `soundTickPitchHz`, `soundTickPitchVariation`, `soundTickDecayMs`, `soundTickMinGapMs`, `soundTickMinSpeedDegPerSec`, and `soundTickSpeedSmoothingMs` are CONFIG values and are read at tick time.
+
 WORD-LEVEL BANKING / PERSISTENT SUCCESSFUL AIM LINES
 -----------------------------------------------------
 - `wordBankingEnabled` controls word-level banking and defaults to `true`.
@@ -376,7 +364,7 @@ CLICKED KEY OUTLINES
 - Every correct click puts a plain outline around that key. It is a thin square border, no glow, no rounded corners.
 - It uses the aim line color, thickness, and opacity (`straightLineColor`, `straightLineThickness`, `straightLineOpacity`), so changing the aim line look changes the outline too.
 - It sits on the key's resting position and never pops with the key. The key itself deactivates exactly as before.
-- Outlines are drawn in their own layer (`outlineKeyboard`) that copies the keyboard curve, like the confetti and active layers. They never take part in hit testing.
+- Outlines are drawn in their own layer (`outlineKeyboard`) that copies the keyboard curve, like the active layer. They never take part in hit testing.
 - Outlines only exist while the straight-line system and word banking are both enabled.
 - An outline disappears when the eating of the finished word's lines reaches it: it flashes (`keyOutlineFlashOpacity`, `keyOutlineFlashMs`), then disappears instantly.
 - Release rule: the line arriving at a key must be fully eaten, and the line leaving that key must have started being eaten. Line one eats from outline A to outline B, B flashes as line two starts.

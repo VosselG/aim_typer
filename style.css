@@ -156,15 +156,13 @@ button {
 }
 
 .keyboard-outline,
-.keyboard-confetti,
 .keyboard-active {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
 
-.keyboard-outline,
-.keyboard-confetti {
+.keyboard-outline {
   z-index: 2;
 }
 
@@ -289,8 +287,6 @@ button {
 /* Base keeps gameplay visuals. Top layer draws only the current target. */
 .keyboard-active .key::before,
 .keyboard-active .key::after,
-.keyboard-confetti .key::before,
-.keyboard-confetti .key::after,
 .keyboard-outline .key::before,
 .keyboard-outline .key::after {
   display: none;
@@ -327,7 +323,6 @@ button {
   color: var(--hit-key-text-color);
 }
 
-.keyboard-confetti .key,
 .keyboard-active .key,
 .keyboard-outline .key {
   pointer-events: none;
@@ -443,40 +438,6 @@ button {
 
 .straight-line-arc-group.is-broken .straight-line-segment {
   background: var(--straight-line-broken-color);
-}
-
-.confetti-world-anchor {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-  transform-style: preserve-3d;
-  will-change: transform;
-}
-
-.confetti-screen-layer {
-  position: fixed;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 5000;
-}
-
-.confetti-screen-particle {
-  position: fixed;
-  left: 0;
-  top: 0;
-  pointer-events: none;
-  user-select: none;
-  font-family: var(--font-family);
-  font-weight: 400;
-  line-height: 1;
-  white-space: nowrap;
-  transform-origin: 50% 50%;
-  will-change: transform, opacity;
 }
 
 /* -------------------------

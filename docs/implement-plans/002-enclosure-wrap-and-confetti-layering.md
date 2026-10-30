@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented and regression-tested in aim_typer 0.0.2.
+Implemented and regression-tested in aim_typer 0.0.2. Confetti was removed in 0.7.0 by plan 025.
 
 ## Goal
 

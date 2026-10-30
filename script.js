@@ -68,6 +68,17 @@ const CONFIG = {
   straightLineArcSegmentOverlap: 0.75, // world px. Tiny overlap that hides seams between aim-line pieces.
   straightLineLandedExitGraceMs: 35, // ms. Tiny target-edge flicker grace after a valid landing.
 
+  // Aim-line tick sound (procedural Web Audio).
+  soundEnabled: true,            // true/false. Master toggle for all procedural sound.
+  soundVolume: 0.15,             // 0-1. Peak loudness of one tick.
+  soundTickSpacingDegrees: 2,        // degrees of drawn line per tick at steady speed, so tick rate = line speed / this. Smaller = more ticks.
+  soundTickPitchHz: 1000,        // Hz. Center frequency of the click (bandpass).
+  soundTickPitchVariation: 0.15, // 0-1. Random +/- spread so ticks do not sound identical.
+  soundTickDecayMs: 75,          // ms. How quickly one tick fades out.
+  soundTickMinGapMs: 20,             // ms. Shortest gap between ticks (20 = at most 50 per second) so fast flicks stay distinct clicks.
+  soundTickMinSpeedDegPerSec: 1,    // deg/s. Below this line speed ticking stops, which removes the long slow tail.
+  soundTickSpeedSmoothingMs: 20,     // ms. How much the measured line speed is smoothed. Larger = steadier rhythm, slower to follow speed changes.
+
   // Banked-point counter below the keyboard.
   scoreEnabled: true,
   scoreColor: "#ffffff",
@@ -89,16 +100,6 @@ const CONFIG = {
 
   // Global project font. Google Fonts is loaded in index.html; monospace is the fallback.
   fontFamily: "JetBrains Mono",
-
-  confettiEnabled: false,     // true/false. Enable or disable the symbol burst.
-  confettiCount: 3,          // symbols released per click.
-  confettiShootDistance: 64, // px. Initial sideways burst distance.
-  confettiShootDuration: 0.18, // seconds. Ease-out burst duration.
-  confettiFloatDistance: 34, // px. How far symbols drift downward afterward.
-  confettiFloatDuration: 0.85, // seconds. Slow fall + fade duration.
-  confettiFontSize: 64,      // px. Symbol size.
-  confettiSymbols: ["*"],
-  confettiColors: ["#c9f7c5", "#fff3b0", "#bfe8ff"], // pale green, yellow, blue only.
 
   environmentEnabled: true,
   environmentShape: "box",       // "box" or "sphere".
@@ -149,11 +150,9 @@ const world = document.getElementById("world");
 const environmentWorld = document.getElementById("environmentWorld");
 const wordEl = document.getElementById("word");
 const keyboard = document.getElementById("keyboard");
-const confettiKeyboard = document.getElementById("confettiKeyboard");
 const outlineKeyboard = document.getElementById("outlineKeyboard");
 const activeKeyboard = document.getElementById("activeKeyboard");
 const environment = document.getElementById("environment");
-const confettiScreen = document.getElementById("confettiScreen");
 const scoreEl = document.getElementById("score");
 const scoreValueEl = document.getElementById("scoreValue");
 const scoreOriginVisualizerEl = document.getElementById("scoreOriginVisualizer");
@@ -181,15 +180,12 @@ let currentWordHasMissedLink = false;
 const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
 const keyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
 
-// Duplicate only the keyboard geometry. All three layers sit inside ONE world,
+// Duplicate only the keyboard geometry. All two layers sit inside ONE world,
 // so camera perspective is calculated once and remains identical for all of them.
-confettiKeyboard.innerHTML = keyboard.innerHTML;
 activeKeyboard.innerHTML = keyboard.innerHTML;
 outlineKeyboard.innerHTML = keyboard.innerHTML;
 
-const confettiKeys = [...confettiKeyboard.querySelectorAll("[data-key]")];
 const activeKeys = [...activeKeyboard.querySelectorAll("[data-key]")];
-const confettiKeyByLetter = new Map(confettiKeys.map((key) => [key.dataset.key, key]));
 const activeKeyByLetter = new Map(activeKeys.map((key) => [key.dataset.key, key]));
 const outlineKeys = [...outlineKeyboard.querySelectorAll("[data-key]")];
 const outlineKeyByLetter = new Map(outlineKeys.map((key) => [key.dataset.key, key]));
@@ -267,9 +263,13 @@ let keyOutlineTokens = [];
 let nextKeyOutlineTokenId = 1;
 let lastClickOutlineToken = null;
 let lastCommittedLineRef = null;
+let lineTickLastLength = 0;
+let lineTickLastTime = 0;
+let lineTickSpeed = -1; // smoothed drawn-line speed in deg/s; -1 = not measured yet.
+let lineTickPhase = 0; // 0..1 position between ticks.
 const keyOutlineStateByLetter = new Map();
 
-[...confettiKeys, ...activeKeys, ...outlineKeys].forEach((key) => {
+[...activeKeys, ...outlineKeys].forEach((key) => {
   key.tabIndex = -1;
   key.removeAttribute("aria-label");
   // Overlay visuals use data-key / pseudo-elements only. The copied (transparent)
@@ -1554,6 +1554,10 @@ function resetStraightLineData() {
   resetRawFlickGate();
   lineDepartureKeyLetter = null;
   lineArrivalLocked = false;
+  lineTickLastLength = 0;
+  lineTickLastTime = 0;
+  lineTickSpeed = -1;
+  lineTickPhase = 0;
 }
 
 function resetStraightLineToIdle() {
@@ -1838,7 +1842,7 @@ function ensureFlickDebugReadoutEl() {
   element.setAttribute("aria-hidden", "true");
   element.hidden = true;
 
-  const anchor = document.getElementById("confettiScreen");
+  const anchor = document.querySelector(".crosshair");
   document.body.insertBefore(element, anchor || null);
   flickDebugReadoutEl = element;
   return element;
@@ -1963,6 +1967,7 @@ function renderActiveLineIfAllowed() {
   if (!rawFlickGateVisible() || !hasStraightLineGeometry()) return false;
   renderStraightLineArc(false);
   lineRawWasVisible = true;
+  playAimLineTicks();
   return true;
 }
 
@@ -2020,6 +2025,7 @@ function evaluateRawFlickGateAtTargetEntry() {
   if (!lineRawWasVisible && hasStraightLineGeometry()) {
     renderStraightLineArc(false);
     lineRawWasVisible = true;
+    playAimLineTicks();
   }
 
   lineRawSamples.length = 0;
@@ -3067,183 +3073,179 @@ function scheduleTargetHoverUpdate(force = false) {
   });
 }
 
-function randomFrom(items) {
-  return items[Math.floor(Math.random() * items.length)];
-}
+// ------------------------------------------------------------
+// Aim-line tick sound. Procedural Web Audio only. It observes the drawn active
+// line and never changes gate decisions, line state, scoring, or timing.
+// ------------------------------------------------------------
+const SOUND_TICK_FILTER_Q = 4;
+const SOUND_TICK_LEVEL_JITTER = 0.1;
+const SOUND_TICK_NOISE_SECONDS = 0.06;
+const SOUND_TICK_MAX_LOOKAHEAD_SECONDS = 0.08; // ticks that would play later than this are dropped, never queued.
+const SOUND_TICK_LEAD_SECONDS = 0.01; // small headroom so a tick is never scheduled in the audio past.
+let audioNextTickTime = 0;
+let audioClockOffset = -Infinity;
+let audioContext = null;
+let audioMasterGain = null;
+let audioTickNoise = null;
+let audioUnavailable = false;
 
-const activeParticles = [];
-let particleFrameId = 0;
-
-function easeOutCubic(value) {
-  const t = clamp(value, 0, 1);
-  return 1 - Math.pow(1 - t, 3);
-}
-
-function rectsOverlap(a, b) {
-  return !(
-    a.right <= b.left ||
-    a.left >= b.right ||
-    a.bottom <= b.top ||
-    a.top >= b.bottom
-  );
-}
-
-function removeParticle(particle) {
-  particle.anchor.remove();
-  particle.glyph.remove();
-}
-
-function clearConfetti() {
-  activeParticles.splice(0).forEach(removeParticle);
-  if (particleFrameId) {
-    window.cancelAnimationFrame(particleFrameId);
-    particleFrameId = 0;
+function createAudioTickNoiseBuffer(context) {
+  const length = Math.max(1, Math.floor(context.sampleRate * SOUND_TICK_NOISE_SECONDS));
+  const buffer = context.createBuffer(1, length, context.sampleRate);
+  const samples = buffer.getChannelData(0);
+  for (let index = 0; index < length; index += 1) {
+    samples[index] = Math.random() * 2 - 1;
   }
+  return buffer;
 }
 
-function setConfettiEnabled(enabled) {
-  CONFIG.confettiEnabled = Boolean(enabled);
-  if (!CONFIG.confettiEnabled) clearConfetti();
-  return CONFIG.confettiEnabled;
-}
+function ensureAudio() {
+  if (audioUnavailable || !CONFIG.soundEnabled) return null;
 
-window.setAimTyperConfetti = setConfettiEnabled;
-
-function updateParticles(timestamp) {
-  particleFrameId = 0;
-
-  const activeKey = keyboard.querySelector(".key.next-letter");
-  const activeRect = activeKey ? activeKey.getBoundingClientRect() : null;
-
-  for (let index = activeParticles.length - 1; index >= 0; index -= 1) {
-    const particle = activeParticles[index];
-    const elapsed = Math.max(0, timestamp - particle.startTime);
-    const totalDuration = particle.shootDurationMs + particle.floatDurationMs;
-
-    if (elapsed >= totalDuration) {
-      removeParticle(particle);
-      activeParticles.splice(index, 1);
-      continue;
-    }
-
-    let x;
-    let y;
-    let rotation;
-    let fadeOpacity;
-
-    if (elapsed <= particle.shootDurationMs) {
-      const progress = particle.shootDurationMs > 0
-        ? elapsed / particle.shootDurationMs
-        : 1;
-      const eased = easeOutCubic(progress);
-
-      x = particle.burstX * eased;
-      y = particle.burstY * eased;
-      rotation = particle.rotation * eased;
-      fadeOpacity = 1;
-    } else {
-      const floatElapsed = elapsed - particle.shootDurationMs;
-      const floatProgress = particle.floatDurationMs > 0
-        ? clamp(floatElapsed / particle.floatDurationMs, 0, 1)
-        : 1;
-
-      x = particle.burstX + particle.floatX * floatProgress;
-      y = particle.burstY + particle.floatY * floatProgress;
-      rotation = particle.rotation + particle.floatRotation * floatProgress;
-      fadeOpacity = 1 - floatProgress;
-    }
-
-    // Invisible world-space anchor: this receives the exact same CSS 3D
-    // projection as the keyboard. The visible glyph is then composited in a
-    // fixed overlay using the anchor's projected screen position.
-    particle.anchor.style.transform = `translate3d(calc(-50% + ${x}px), calc(-50% + ${y}px), ${particle.sourceDepth}px)`;
-
-    const anchorRect = particle.anchor.getBoundingClientRect();
-    const screenX = anchorRect.left + anchorRect.width / 2;
-    const screenY = anchorRect.top + anchorRect.height / 2;
-
-    particle.glyph.style.transform = `translate3d(${screenX}px, ${screenY}px, 0) translate(-50%, -50%) rotate(${rotation}deg)`;
-    particle.glyph.style.opacity = String(fadeOpacity);
-
-    // The screen compositor is always above inactive keys. To preserve the
-    // illusion that the burst comes from behind the white target, hide a glyph
-    // whenever its rendered bounds overlap the current active key.
-    if (activeRect) {
-      const glyphRect = particle.glyph.getBoundingClientRect();
-      if (rectsOverlap(glyphRect, activeRect)) {
-        particle.glyph.style.opacity = "0";
-      }
+  if (!audioContext) {
+    try {
+      audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      audioMasterGain = audioContext.createGain();
+      audioMasterGain.connect(audioContext.destination);
+      audioTickNoise = createAudioTickNoiseBuffer(audioContext);
+    } catch (error) {
+      audioUnavailable = true;
+      audioContext = null;
+      audioMasterGain = null;
+      audioTickNoise = null;
+      return null;
     }
   }
 
-  if (activeParticles.length > 0) {
-    particleFrameId = window.requestAnimationFrame(updateParticles);
+  if (audioContext.state === "suspended") {
+    const resumed = audioContext.resume();
+    if (resumed && typeof resumed.catch === "function") resumed.catch(() => {});
   }
+  return audioContext;
 }
 
-function ensureParticleLoop() {
-  if (particleFrameId || activeParticles.length === 0) return;
-  particleFrameId = window.requestAnimationFrame(updateParticles);
+// AudioContext.currentTime only advances in audio-block steps (often 10-20 ms),
+// so scheduling straight from it makes evenly spaced ticks land unevenly. This
+// follows the high-resolution clock instead, locked to the freshest audio time
+// seen, so ticks keep their real spacing.
+function audioClockNow() {
+  const perfSeconds = performance.now() / 1000;
+  audioClockOffset = Math.max(audioClockOffset, audioContext.currentTime - perfSeconds);
+  return perfSeconds + audioClockOffset;
 }
 
-function burstConfetti(key) {
-  if (!CONFIG.confettiEnabled) return;
+function playAimLineTick(startTime) {
+  const context = audioContext;
+  if (!context || !audioMasterGain || !audioTickNoise) return;
 
-  const count = Math.max(0, Math.floor(CONFIG.confettiCount));
-  if (count === 0) return;
+  const pitchVariation = clamp(Number(CONFIG.soundTickPitchVariation) || 0, 0, 0.9);
+  const pitchSpread = 1 + (Math.random() * 2 - 1) * pitchVariation;
+  const levelSpread = 1 + (Math.random() * 2 - 1) * SOUND_TICK_LEVEL_JITTER;
+  const peak = clamp(Number(CONFIG.soundVolume) || 0, 0, 1) * levelSpread;
+  const decaySeconds = positiveNumber(CONFIG.soundTickDecayMs, 22, 2) / 1000;
+  const start = Math.max(startTime, context.currentTime);
 
-  const slot = confettiKeyByLetter.get(key.dataset.key);
-  if (!slot) return;
+  const source = context.createBufferSource();
+  source.buffer = audioTickNoise;
 
-  const shootDistance = Math.max(0, CONFIG.confettiShootDistance);
-  const floatDistance = Math.max(0, CONFIG.confettiFloatDistance);
-  const shootDurationMs = Math.max(0, CONFIG.confettiShootDuration) * 1000;
-  const floatDurationMs = Math.max(0, CONFIG.confettiFloatDuration) * 1000;
-  const sourceDepth = Math.max(0, CONFIG.keyPopDepth);
-  const startTime = performance.now();
+  const filter = context.createBiquadFilter();
+  filter.type = "bandpass";
+  filter.frequency.value = positiveNumber(CONFIG.soundTickPitchHz, 2400, 100) * pitchSpread;
+  filter.Q.value = SOUND_TICK_FILTER_Q;
 
-  for (let i = 0; i < count; i += 1) {
-    const side = i % 2 === 0 ? -1 : 1;
-    const sideVariation = 0.72 + Math.random() * 0.42;
-    const burstX = side * shootDistance * sideVariation;
-    const burstY = (Math.random() - 0.5) * shootDistance * 0.46;
-    const floatX = (Math.random() - 0.5) * 24;
-    const floatY = floatDistance * (0.8 + Math.random() * 0.45);
-    const rotation = (Math.random() - 0.5) * 120;
-    const floatRotation = side * (20 + Math.random() * 35);
+  const envelope = context.createGain();
+  envelope.gain.setValueAtTime(peak, start);
+  envelope.gain.exponentialRampToValueAtTime(0.0001, start + decaySeconds);
 
-    const anchor = document.createElement("span");
-    anchor.className = "confetti-world-anchor";
-    slot.appendChild(anchor);
+  source.connect(filter);
+  filter.connect(envelope);
+  envelope.connect(audioMasterGain);
+  source.onended = () => {
+    source.disconnect();
+    filter.disconnect();
+    envelope.disconnect();
+  };
+  source.start(start);
+  source.stop(start + decaySeconds + 0.01);
+}
 
-    const glyph = document.createElement("span");
-    glyph.className = "confetti-screen-particle";
-    glyph.textContent = randomFrom(CONFIG.confettiSymbols);
-    glyph.style.color = randomFrom(CONFIG.confettiColors);
-    glyph.style.fontSize = `${Math.max(1, CONFIG.confettiFontSize)}px`;
-    confettiScreen.appendChild(glyph);
+// Places one tick on the audio timeline. Never closer than soundTickMinGapMs to
+// the previous tick, and dropped (not queued) if it would play past the lookahead.
+function scheduleAimLineTick(start) {
+  const minGapSeconds = positiveNumber(CONFIG.soundTickMinGapMs, 20, 1) / 1000;
+  const scheduled = Math.max(start, audioNextTickTime + minGapSeconds);
+  if (scheduled > audioClockNow() + SOUND_TICK_LEAD_SECONDS + SOUND_TICK_MAX_LOOKAHEAD_SECONDS) return;
+  audioNextTickTime = scheduled;
+  playAimLineTick(scheduled);
+}
 
-    activeParticles.push({
-      anchor,
-      glyph,
-      startTime,
-      shootDurationMs,
-      floatDurationMs,
-      sourceDepth,
-      burstX,
-      burstY,
-      floatX,
-      floatY,
-      rotation,
-      floatRotation
-    });
+// Rate-driven ticker: the smoothed drawn-line speed sets how often ticks occur,
+// and a phase accumulator places them evenly. Distance crossings are not used.
+function playAimLineTicks() {
+  if (!CONFIG.soundEnabled || !CONFIG.straightLineEnabled) return;
+  if (lineState !== LINE_STATE.TRACKING && lineState !== LINE_STATE.LANDED) return;
+  if (!hasStraightLineGeometry()) return;
+
+  const lineLength = Math.hypot(lineEndYaw - lineStartYaw, lineEndPitch - lineStartPitch);
+  const now = performance.now();
+
+  // First call for a stroke plays one reveal tick. The length that appeared with
+  // the line is not replayed, and speed is measured from the next call on.
+  if (lineTickLastTime === 0) {
+    lineTickLastLength = lineLength;
+    lineTickLastTime = now;
+    lineTickSpeed = -1;
+    lineTickPhase = 0;
+    if (!ensureAudio()) return;
+    scheduleAimLineTick(audioClockNow() + SOUND_TICK_LEAD_SECONDS);
+    return;
   }
 
-  ensureParticleLoop();
+  const dtMs = clamp(now - lineTickLastTime, 4, 50);
+  const growth = Math.max(0, lineLength - lineTickLastLength);
+  const rawSpeed = growth / (dtMs / 1000);
+  lineTickLastLength = lineLength;
+  lineTickLastTime = now;
+
+  if (lineTickSpeed < 0) {
+    lineTickSpeed = rawSpeed;
+  } else {
+    const smoothingMs = positiveNumber(CONFIG.soundTickSpeedSmoothingMs, 60, 1);
+    const blend = 1 - Math.exp(-dtMs / smoothingMs);
+    lineTickSpeed += (rawSpeed - lineTickSpeed) * blend;
+  }
+
+  // Slow tail: below the cutoff the line is silent and the phase restarts.
+  const minSpeedValue = Number(CONFIG.soundTickMinSpeedDegPerSec);
+  const minSpeed = Number.isFinite(minSpeedValue) && minSpeedValue >= 0 ? minSpeedValue : 20;
+  if (lineTickSpeed < minSpeed) {
+    lineTickPhase = 0;
+    return;
+  }
+
+  const spacing = positiveNumber(CONFIG.soundTickSpacingDegrees, 3, 0.1);
+  const minGapMs = positiveNumber(CONFIG.soundTickMinGapMs, 20, 1);
+  const rate = Math.min(lineTickSpeed / spacing, 1000 / minGapMs);
+  const phaseStart = lineTickPhase;
+  lineTickPhase += rate * dtMs / 1000;
+  if (lineTickPhase < 1) return;
+
+  if (!ensureAudio()) return;
+
+  // Each tick sits where the phase crossed a whole number inside this frame, so
+  // ticks are evenly spaced at the current rate (one frame of latency).
+  const base = audioClockNow() + SOUND_TICK_LEAD_SECONDS;
+  let k = 1;
+  while (lineTickPhase >= 1) {
+    lineTickPhase -= 1;
+    const offsetSeconds = (k - phaseStart) / rate;
+    scheduleAimLineTick(base + offsetSeconds);
+    k += 1;
+  }
 }
 
 // Camera look: rotate ONE world around the viewer position.
-// The keyboard, active-key overlay, confetti overlay, and enclosure all inherit
+// The keyboard, active-key overlay, and enclosure all inherit
 // this exact transform instead of each calculating their own camera perspective.
 function applyView() {
   const transform = `rotateX(${-cameraPitch}deg) rotateY(${cameraYaw}deg)`;
@@ -3347,7 +3349,6 @@ window.setAimTyperAimLerp = setAimTyperAimLerp;
 
 function copyWarpToOverlays(letter, z, pitch, yaw) {
   const overlayKeys = [
-    confettiKeyByLetter.get(letter),
     activeKeyByLetter.get(letter),
     outlineKeyByLetter.get(letter)
   ];
@@ -3647,7 +3648,6 @@ function fireAtCrosshair() {
   const isFirstLetterOfWord = typed.length === 0;
   const stayedOnSameKey = isSameKeyStay(clickedLetter);
   if (stayedOnSameKey) recordFlickDebugStroke("STAY");
-  burstConfetti(key);
   lastCommittedLineRef = null;
   consumeStraightLineForCorrectClick();
   const committedLineRef = lastCommittedLineRef;
@@ -3741,6 +3741,7 @@ document.addEventListener("mousemove", (event) => {
 
 document.addEventListener("mousedown", (event) => {
   event.preventDefault();
+  ensureAudio();
 
   if (document.pointerLockElement !== scene) {
     scene.requestPointerLock();
