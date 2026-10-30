@@ -510,27 +510,6 @@ button {
   backface-visibility: visible;
 }
 
-.environment-box-grid-line {
-  position: absolute;
-  display: block;
-  background: rgba(255, 255, 255, var(--environment-opacity));
-  pointer-events: none;
-}
-
-.environment-box-grid-line--vertical {
-  top: 0;
-  bottom: 0;
-  width: var(--environment-line-thickness);
-  margin-left: calc(var(--environment-line-thickness) / -2);
-}
-
-.environment-box-grid-line--horizontal {
-  left: 0;
-  right: 0;
-  height: var(--environment-line-thickness);
-  margin-top: calc(var(--environment-line-thickness) / -2);
-}
-
 .environment-box-edge {
   position: absolute;
   left: 0;

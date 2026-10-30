@@ -272,6 +272,9 @@ const keyOutlineStateByLetter = new Map();
 [...confettiKeys, ...activeKeys, ...outlineKeys].forEach((key) => {
   key.tabIndex = -1;
   key.removeAttribute("aria-label");
+  // Overlay visuals use data-key / pseudo-elements only. The copied (transparent)
+  // letter text would still be painted on every overlay layer each frame.
+  key.textContent = "";
 });
 
 function clamp(value, min, max) {
@@ -337,21 +340,35 @@ function addBoxFaceGrid(face, width, height, cellSize) {
   const columns = Math.max(1, Math.round(width / cellSize));
   const rows = Math.max(1, Math.round(height / cellSize));
 
+  const thickness = Math.max(0.25, Number(CONFIG.environmentLineThickness) || 1);
+  const opacity = clamp(CONFIG.environmentOpacity, 0, 1);
+
   // Only interior divisions are drawn here. The twelve physical box edges are
   // rendered once by buildBoxEnvironment(), preventing bright/doubled borders.
+  // All divisions live in one SVG background so each wall stays one element
+  // instead of one 3D layer per line.
+  let path = "";
   for (let column = 1; column < columns; column += 1) {
-    const line = document.createElement("div");
-    line.className = "environment-box-grid-line environment-box-grid-line--vertical";
-    line.style.left = `${column * cellSize}px`;
-    face.appendChild(line);
+    path += `M${column * cellSize} 0V${height}`;
   }
 
   for (let row = 1; row < rows; row += 1) {
-    const line = document.createElement("div");
-    line.className = "environment-box-grid-line environment-box-grid-line--horizontal";
-    line.style.top = `${row * cellSize}px`;
-    face.appendChild(line);
+    path += `M0 ${row * cellSize}H${width}`;
   }
+
+  if (!path) {
+    face.style.backgroundImage = "none";
+    return;
+  }
+
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
+    `<path d="${path}" fill="none" stroke="rgba(255,255,255,${opacity})" stroke-width="${thickness}" shape-rendering="crispEdges"/>` +
+    `</svg>`;
+
+  face.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+  face.style.backgroundSize = "100% 100%";
+  face.style.backgroundRepeat = "no-repeat";
 }
 
 function createBoxFace(className, width, height, transform, cellSize) {

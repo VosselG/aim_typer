@@ -135,8 +135,8 @@ Design intent
 - The environment is a lightweight boundary shell that wraps around the whole play area rather than functioning as front-facing scenery.
 - The enclosure is controlled by CONFIG and supports exactly two modes: "box" and "sphere".
 - `environmentShape: "box"` uses a complete six-sided room around the play space: front, back, left, right, ceiling, and floor.
-- Box wall grid markings are lightweight CSS surface grids; they are not a volumetric world lattice.
-- Box face grids are offset away from wall boundaries. The 12 physical cube edges are drawn exactly once as dedicated lines using the same opacity/thickness as ordinary grid lines, preventing bright/thick double-drawn seams.
+- Box wall grid markings are drawn as one SVG background per wall element (interior divisions only); they are not a volumetric world lattice and not one element per line.
+- Box face grids draw interior divisions only, never the wall boundaries. The 12 physical cube edges are drawn exactly once as dedicated lines using the same opacity/thickness as ordinary grid lines, preventing bright/thick double-drawn seams.
 - `environmentShape: "sphere"` uses a small number of true 3D latitude/longitude ring elements to define a surrounding spherical shell.
 - Sphere latitude rings must shrink according to the sphere equation as they approach the poles.
 - The enclosure is transparent except for lines/borders, pointer-events disabled, and visually behind gameplay.
@@ -179,7 +179,13 @@ GRID CELL TERMINATION
 - Box enclosure grids must end on complete square cells at every wall boundary.
 - Never leave a partial/cut-off grid cell at a surface edge.
 - Use one shared snapped cell size across box width, height, and depth so adjacent surfaces stay aligned.
-- Interior wall divisions are drawn separately from the twelve physical box edges; do not double-draw boundary lines.
+- Interior wall divisions are drawn separately from the twelve physical box edges (the per-wall SVG contains interior divisions only); do not double-draw boundary lines.
+
+RENDERING PERFORMANCE
+---------------------
+- The overlay keyboard copies (outline, confetti, active) carry no text content. Overlay visuals use `data-key` and pseudo-elements only.
+- Do not reintroduce per-line DOM elements for the box wall grids.
+- These were measured and rejected as performance fixes (plan 022): crosshair blend change, removing `will-change` on keys, hiding unused aim-line segments, flattening idle overlay keys (worse), and `display: block` key letters (worse). Do not reapply them as performance fixes without new measurements.
 
 AIM LERP / CINEMATIC AIM
 - Smoothed aim is optional and currently defaults ON.
