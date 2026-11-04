@@ -7,6 +7,7 @@ Project identity
 - Tech: pure HTML, CSS, and JavaScript only.
 - Keep the project simple and easy to run locally by opening index.html.
 - Do not add frameworks, build tools, external libraries, or unnecessary dependencies unless explicitly requested.
+- A migration from CSS 3D to WebGL2 is in progress (plan 034). The default stays CSS until plan 034 step 9.
 
 Development approach
 --------------------
