@@ -399,6 +399,36 @@ button {
   display: none;
 }
 
+.bank-rows {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column-reverse;   /* newest stack nearest the score; older ones stack upward */
+  align-items: center;
+  gap: var(--bank-rows-gap);
+  font-size: var(--bank-rows-font-size);
+  line-height: 1.15;
+  opacity: var(--bank-rows-opacity);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.bank-row-pair {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* Inline-block so a scale pulse does not shift the neighboring text. */
+.bank-eq-mult,
+.bank-eq-worth,
+.bank-row-stack {
+  display: inline-block;
+  transform-origin: 50% 50%;
+}
+
 .straight-line-world-layer {
   position: absolute;
   left: 50%;

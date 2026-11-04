@@ -38,7 +38,7 @@ const CONFIG = {
   straightLineEnabled: true,
   wordBankingEnabled: true, // true = successful stroke points bank when the current word completes.
   perfectWordStackingEnabled: true, // true = perfectly connected words stay on screen and stack until a line breaks. Needs straightLineEnabled and wordBankingEnabled.
-  wordBankConsumeRate: 30, // aim-line angular degrees consumed per second.
+  wordBankConsumeRate: 20, // aim-line angular degrees consumed per second.
   consumptionHeadOpacity: 1.0, // 0-1. Brightness of the leading point on the edge of a consuming aim line.
   consumptionHeadLength: 1.5,  // degrees. Angular length of the bright leading point.
   keyOutlinePoints: 1,         // points each clicked key outline adds when the eating reaches it.
@@ -89,14 +89,26 @@ const CONFIG = {
   scoreOffsetZ: 0,
   scoreRounding: 0,
   scoreBrightness: 0.75,        // 0-1. Resting score brightness.
-  scoreBankFlashBrightness: 1,  // peak brightness when one aim line finishes banking.
-  scoreBankBeatDepth: 10,       // px. Positive Z movement toward the player on each completed aim line.
-  scoreBankBeatScale: 1.2,      // multiplier. Peak score scale on each completed aim line.
+  scoreBankFlashBrightness: 1,  // peak brightness of the overall total's pulse, when a stack finishes banking into it.
+  scoreBankBeatDepth: 10,       // px. Positive Z movement toward the player on the overall total's pulse, when a stack finishes banking into it.
+  scoreBankBeatScale: 1.2,      // multiplier. Peak scale of the overall total's pulse, when a stack finishes banking into it.
   scoreBankBeatOriginX: 0,      // px. Positive moves the score scale origin right from visual center.
   scoreBankBeatOriginY: 0,      // px. Positive moves the score scale origin down from visual center.
   scoreBankBeatOriginVisualizerEnabled: false, // true = show a green dot at the exact scale origin for tuning.
-  scoreBankBeatInDuration: 0.05,// seconds. Depth, brightness, and scale use ease-out toward the peak.
-  scoreBankBeatOutDuration: 0.05,// seconds. Depth, brightness, and scale use ease back to rest.
+  scoreBankBeatInDuration: 0.05,// seconds. Overall total's pulse: depth, brightness, and scale use ease-out toward the peak.
+  scoreBankBeatOutDuration: 0.05,// seconds. Overall total's pulse: depth, brightness, and scale use ease back to rest.
+
+  chainMultiplierEnabled: true,   // true = multiply incoming points by the chain multiplier and show it in the bank rows.
+  chainMultiplierStep: 0.2,       // multiplier added per confirmed word in the chain (x1, x1.2, x1.4, ...).
+  bankRowsFontSize: 18,      // px. Text size of the equation and stack rows under the keyboard.
+  bankRowsOpacity: 0.85,     // 0-1.
+  bankRowsGap: 4,            // px between stacked row pairs.
+  bankRowsDecimals: 1,       // decimals shown in the equation and stack rows.
+  bankDrainRate: 40,         // points per second the stack total drains into the overall total. 0 = instant.
+  bankRowPulseScale: 1.35,       // multiplier. Peak scale of the multiplier and worth pulses in the equation row.
+  bankRowPulseInDuration: 0.08,  // seconds. Ease-out up to the row pulse's peak.
+  bankRowPulseOutDuration: 0.3,  // seconds. Ease back to rest after the row pulse's peak.
+  bankDrainMaxDuration: 3,   // seconds. A very large stack never drains slower than this. 0 = no cap.
 
   // Global project font. Google Fonts is loaded in index.html; monospace is the fallback.
   fontFamily: "JetBrains Mono",
@@ -156,18 +168,18 @@ const environment = document.getElementById("environment");
 const scoreEl = document.getElementById("score");
 const scoreValueEl = document.getElementById("scoreValue");
 const scoreOriginVisualizerEl = document.getElementById("scoreOriginVisualizer");
+const bankRowsEl = document.getElementById("bankRows");
 const straightLineWorldLayer = document.getElementById("straightLineWorldLayer");
 let straightLineArcGroups = [];
 let activeArcGroup = null;
 let committedWordArcs = [];
 let wordBankTransfers = [];
 let wordBankTransferFrameId = 0;
+let scoreDrains = [];
 let wordBankTransferGeneration = 0;
 let nextWordBankTransferId = 1;
 let scoreDisplayOverride = null;
 let scoreBankBeatAnimation = null;
-let scoreBankScaleAnimation = null;
-let scoreBankBeatGeneration = 0;
 let appliedWordBankingEnabled = Boolean(CONFIG.wordBankingEnabled);
 let appliedPerfectWordStacking = Boolean(CONFIG.perfectWordStackingEnabled);
 // Perfect word stacking. A finished word whose own letters were all joined by
@@ -176,6 +188,8 @@ let appliedPerfectWordStacking = Boolean(CONFIG.perfectWordStackingEnabled);
 let heldWordAwaitingConnector = false;
 // True once any letter after the first in the current word had no straight line.
 let currentWordHasMissedLink = false;
+// Chain multiplier (display only). Confirmed words currently held in the stack.
+let chainWordCount = 0;
 
 const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
 const keyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
@@ -754,9 +768,21 @@ function formatScore(value) {
   return Math.max(0, Number(value) || 0).toFixed(decimals);
 }
 
+function chainMultiplierValue() {
+  if (!CONFIG.chainMultiplierEnabled) return 1;
+  const step = Number(CONFIG.chainMultiplierStep);
+  const safeStep = Number.isFinite(step) && step >= 0 ? step : 0.2;
+  return 1 + safeStep * chainWordCount;
+}
+
+function setChainWordCount(count) {
+  chainWordCount = Math.max(0, Math.floor(count));
+}
+
 function updateScoreDisplay() {
   const displayValue = scoreDisplayOverride ?? bankedScore;
   scoreValueEl.textContent = formatScore(displayValue);
+  updateBankRows();
   scoreEl.classList.toggle("is-hidden", !CONFIG.scoreEnabled);
   scoreOriginVisualizerEl.classList.toggle(
     "is-visible",
@@ -764,35 +790,20 @@ function updateScoreDisplay() {
   );
 }
 
-function scoreTransformAtDepth(depthOffset = 0) {
-  const x = Number(CONFIG.scoreOffsetX) || 0;
-  const y = Number(CONFIG.scoreOffsetY) || 0;
-  const z = (Number(CONFIG.scoreOffsetZ) || 0) + (Number(depthOffset) || 0);
-  return `translate3d(calc(-50% + ${x}px), ${y}px, ${z}px)`;
-}
-
 function scoreBrightnessFilter(value) {
   return `brightness(${Math.max(0, Number(value) || 0)})`;
 }
 
+// Overall-number pulse. It animates only #scoreValue (the number); the container
+// and the bank rows are never touched, so they neither move nor brighten with it.
 function resetScoreBankBeatVisual(cancelAnimation = true) {
-  scoreBankBeatGeneration += 1;
-
   if (cancelAnimation && scoreBankBeatAnimation) {
     scoreBankBeatAnimation.cancel();
   }
-  if (cancelAnimation && scoreBankScaleAnimation) {
-    scoreBankScaleAnimation.cancel();
-  }
-
   scoreBankBeatAnimation = null;
-  scoreBankScaleAnimation = null;
-  // Remove animation-owned inline properties so CONFIG-driven CSS is the
-  // authoritative resting state again. The outer score owns world depth and
-  // brightness; the inner value owns scale so their easing can differ.
-  scoreEl.style.transform = "";
-  scoreEl.style.filter = "";
+  // Clear animation-owned inline properties so the CSS resting state applies again.
   scoreValueEl.style.transform = "";
+  scoreValueEl.style.filter = "";
 }
 
 function triggerScoreBankBeat() {
@@ -811,38 +822,32 @@ function triggerScoreBankBeat() {
 
   resetScoreBankBeatVisual(true);
 
-  if (
-    totalDuration <= 0 ||
-    typeof scoreEl.animate !== "function" ||
-    typeof scoreValueEl.animate !== "function"
-  ) {
+  if (totalDuration <= 0 || typeof scoreValueEl.animate !== "function") {
     return;
   }
 
-  const generation = scoreBankBeatGeneration;
+  // The container's resting brightness multiplies the number's own brightness,
+  // so the number's peak is scaled to reach the configured flash overall.
+  const numberPeakBrightness = restBrightness > 0 ? flashBrightness / restBrightness : 1;
   const peakOffset = clamp(inDuration / totalDuration, 0, 1);
-  const normalTransform = scoreTransformAtDepth(0);
-  const peakTransform = scoreTransformAtDepth(beatDepth);
-  const restFilter = scoreBrightnessFilter(restBrightness);
-  const flashFilter = scoreBrightnessFilter(flashBrightness);
 
-  scoreBankBeatAnimation = scoreEl.animate(
+  const animation = scoreValueEl.animate(
     [
       {
-        transform: normalTransform,
-        filter: restFilter,
+        transform: "translateZ(0px) scale(1)",
+        filter: scoreBrightnessFilter(1),
         offset: 0,
         easing: "ease-out"
       },
       {
-        transform: peakTransform,
-        filter: flashFilter,
+        transform: `translateZ(${beatDepth}px) scale(${beatScale})`,
+        filter: scoreBrightnessFilter(numberPeakBrightness),
         offset: peakOffset,
         easing: "ease"
       },
       {
-        transform: normalTransform,
-        filter: restFilter,
+        transform: "translateZ(0px) scale(1)",
+        filter: scoreBrightnessFilter(1),
         offset: 1
       }
     ],
@@ -853,41 +858,36 @@ function triggerScoreBankBeat() {
     }
   );
 
-  scoreBankScaleAnimation = scoreValueEl.animate(
-    [
-      {
-        transform: "scale(1)",
-        offset: 0,
-        easing: "ease-out"
-      },
-      {
-        transform: `scale(${beatScale})`,
-        offset: peakOffset,
-        easing: "ease"
-      },
-      {
-        transform: "scale(1)",
-        offset: 1
-      }
-    ],
-    {
-      duration: totalDuration * 1000,
-      iterations: 1,
-      fill: "none"
-    }
-  );
-
-  scoreBankBeatAnimation.addEventListener("finish", () => {
-    if (generation !== scoreBankBeatGeneration) return;
-    scoreBankBeatAnimation = null;
-    scoreEl.style.transform = "";
-    scoreEl.style.filter = "";
+  scoreBankBeatAnimation = animation;
+  animation.addEventListener("finish", () => {
+    if (scoreBankBeatAnimation === animation) scoreBankBeatAnimation = null;
   }, { once: true });
+}
 
-  scoreBankScaleAnimation.addEventListener("finish", () => {
-    if (generation !== scoreBankBeatGeneration) return;
-    scoreBankScaleAnimation = null;
-    scoreValueEl.style.transform = "";
+// Row pulse: scales one part of an equation row. Restarts rather than stacks, and
+// only ever touches the element it is given (never the container or the number).
+function pulseBankRowElement(element) {
+  if (!element || typeof element.animate !== "function") return;
+  if (element.bankPulseAnimation) element.bankPulseAnimation.cancel();
+
+  const inDuration = Math.max(0, Number(CONFIG.bankRowPulseInDuration) || 0);
+  const outDuration = Math.max(0, Number(CONFIG.bankRowPulseOutDuration) || 0);
+  const totalDuration = inDuration + outDuration;
+  if (totalDuration <= 0) return;
+  const peakScale = Math.max(0.01, Number(CONFIG.bankRowPulseScale) || 1);
+
+  const animation = element.animate(
+    [
+      { transform: "scale(1)", offset: 0, easing: "ease-out" },
+      { transform: `scale(${peakScale})`, offset: inDuration / totalDuration, easing: "ease" },
+      { transform: "scale(1)", offset: 1 }
+    ],
+    { duration: totalDuration * 1000, iterations: 1, fill: "none" }
+  );
+
+  element.bankPulseAnimation = animation;
+  animation.addEventListener("finish", () => {
+    if (element.bankPulseAnimation === animation) element.bankPulseAnimation = null;
   }, { once: true });
 }
 
@@ -937,6 +937,8 @@ function resetArcGroup(group, release = true) {
   group.endYaw = null;
   group.endPitch = null;
   group.bankPoints = 0;
+  group.basePoints = 0;
+  group.multiplier = 1;
   group.inUse = !release;
 }
 
@@ -958,7 +960,9 @@ function createStraightLineArcGroup(segmentCount) {
     startPitch: null,
     endYaw: null,
     endPitch: null,
-    bankPoints: 0
+    bankPoints: 0,
+    basePoints: 0,
+    multiplier: 1
   };
 
   for (let index = 0; index < segmentCount; index += 1) {
@@ -2474,7 +2478,9 @@ function sampleRenderedAim(timestamp = performance.now()) {
 function commitLandedStrokeToCurrentWord() {
   if (!CONFIG.straightLineEnabled || lineState !== LINE_STATE.LANDED) return 0;
 
-  const points = Math.max(0, landedLinePoints);
+  const basePoints = Math.max(0, landedLinePoints);
+  const multiplier = chainMultiplierValue();
+  const points = basePoints * multiplier;
   pendingWordPoints += points;
 
   const group = activeArcGroup;
@@ -2485,6 +2491,8 @@ function commitLandedStrokeToCurrentWord() {
     group.endYaw = lineEndYaw;
     group.endPitch = lineEndPitch;
     group.bankPoints = points;
+    group.basePoints = basePoints;
+    group.multiplier = multiplier;
     group.committed = true;
     group.broken = false;
     group.element.classList.remove("is-broken");
@@ -2516,26 +2524,133 @@ function sequentialWordBankEntryProgress(batch, index) {
   return clamp((consumedDegrees - startDegrees) / lengthDegrees, 0, 1);
 }
 
-function wordBankBatchPartialPoints(batch) {
+// Points of the lines that are fully eaten. A line that is still being eaten
+// adds nothing, however far along it is, so the stack total steps at line ends.
+function wordBankBatchCompletedPoints(batch) {
   if (!batch || !Array.isArray(batch.entries) || batch.entries.length === 0) return 0;
 
   return batch.entries.reduce((sum, entry, index) => {
-    const entryProgress = sequentialWordBankEntryProgress(batch, index);
-    return sum + Math.max(0, Number(entry.points) || 0) * entryProgress;
+    if (sequentialWordBankEntryProgress(batch, index) < 1 - 1e-9) return sum;
+    return sum + Math.max(0, Number(entry.points) || 0);
   }, 0);
 }
 
+// Points that bankedScore already holds but the overall number must not show
+// yet: outline points credited to active stacks, and what each drain still owes.
 function computeWordBankTransferScoreOverride() {
-  if (wordBankTransfers.length === 0) {
+  if (wordBankTransfers.length === 0 && scoreDrains.length === 0) {
     scoreDisplayOverride = null;
     return;
   }
 
-  const partial = wordBankTransfers.reduce((sum, batch) => {
-    return sum + wordBankBatchPartialPoints(batch);
-  }, 0);
+  const now = performance.now();
+  const held = wordBankTransfers.reduce((sum, batch) => sum + batch.outlineCredited, 0)
+    + scoreDrains.reduce((sum, drain) => sum + bankDrainRemaining(drain, now), 0);
 
-  scoreDisplayOverride = bankedScore + partial;
+  scoreDisplayOverride = bankedScore - held;
+}
+
+function bankDrainProgress(drain, now) {
+  if (drain.durationMs <= 0) return 1;
+  return clamp((now - drain.startTime) / drain.durationMs, 0, 1);
+}
+
+// Linear: the stack total falls at a constant rate over the drain's length.
+function bankDrainRemaining(drain, now) {
+  const amount = Math.max(0, Number(drain.batch.points) || 0) + drain.batch.outlineCredited;
+  const progress = bankDrainProgress(drain, now);
+  return amount * (1 - progress);
+}
+
+// Rows are created once per batch (a discrete event), then only their text changes.
+function createBankRowsForBatch() {
+  if (!bankRowsEl) return null;
+  const pair = document.createElement("div");
+  pair.className = "bank-row-pair";
+  const equation = document.createElement("span");
+  equation.className = "bank-row-equation";
+  const base = document.createElement("span");
+  base.className = "bank-eq-base";
+  const mult = document.createElement("span");
+  mult.className = "bank-eq-mult";
+  const worth = document.createElement("span");
+  worth.className = "bank-eq-worth";
+  equation.append(base, " × ", mult, " = ", worth);
+  const stack = document.createElement("span");
+  stack.className = "bank-row-stack";
+  pair.append(equation, stack);
+  // Newest stack first in DOM order: column-reverse puts it nearest the score.
+  bankRowsEl.insertBefore(pair, bankRowsEl.firstChild);
+  return {
+    pair, equation, base, mult, worth, stack,
+    baseText: "", multText: "", worthText: "", stackText: ""
+  };
+}
+
+function removeBankRowPair(owner) {
+  if (!owner || !owner.rows) return;
+  owner.rows.pair.remove();
+  owner.rows = null;
+}
+
+function formatBankRowNumber(value) {
+  const decimals = boundedInteger(CONFIG.bankRowsDecimals, 1, 0, 4);
+  return Math.max(0, Number(value) || 0).toFixed(decimals);
+}
+
+function formatBankRowMultiplier(value) {
+  return String(Math.round((Number(value) || 1) * 100) / 100);
+}
+
+function setBankRowText(rows, key, text) {
+  if (rows[`${key}Text`] === text) return;
+  rows[`${key}Text`] = text;
+  rows[key].textContent = text;
+}
+
+function setBankRowPart(rows, key, text) {
+  const previous = rows[`${key}Text`];
+  if (previous === text) return null;
+  rows[`${key}Text`] = text;
+  rows[key].textContent = text;
+  return previous;
+}
+
+// The worth of a line pulses when eating reaches the end of that line.
+function pulseBankRowWorth(batch) {
+  if (!batch || !batch.rows) return;
+  pulseBankRowElement(batch.rows.worth);
+}
+
+// Runs every frame: only sets text, and only when it changed.
+function updateBankRows() {
+  if (!bankRowsEl) return;
+  const now = performance.now();
+
+  wordBankTransfers.forEach((batch) => {
+    if (!batch.rows) return;
+    const current = batch.entries.find((entry) => entry && !entry.complete);
+    // With no line left to eat, the last equation stays on screen until the drain ends.
+    if (current) {
+      setBankRowPart(batch.rows, "base", formatBankRowNumber(current.basePoints));
+      // The multiplier pulses only when its value changes (not on first appearance).
+      const replacedMultiplier = setBankRowPart(batch.rows, "mult", formatBankRowMultiplier(current.multiplier));
+      if (replacedMultiplier) pulseBankRowElement(batch.rows.mult);
+      setBankRowPart(batch.rows, "worth", formatBankRowNumber(current.points));
+    }
+    // The stack total steps up when a line (or an outline) completes, and pulses on each step.
+    const replacedStack = setBankRowPart(
+      batch.rows,
+      "stack",
+      formatBankRowNumber(wordBankBatchCompletedPoints(batch) + batch.outlineCredited)
+    );
+    if (replacedStack) pulseBankRowElement(batch.rows.stack);
+  });
+
+  scoreDrains.forEach((drain) => {
+    if (!drain.rows) return;
+    setBankRowText(drain.rows, "stack", formatBankRowNumber(bankDrainRemaining(drain, now)));
+  });
 }
 
 function triggerNewlyCompletedAimLineBeats(batch, previousConsumedDegrees) {
@@ -2560,7 +2675,7 @@ function triggerNewlyCompletedAimLineBeats(batch, previousConsumedDegrees) {
 
     if (previous < endDegrees - epsilon && current >= endDegrees - epsilon) {
       entry.bankBeatTriggered = true;
-      triggerScoreBankBeat();
+      pulseBankRowWorth(batch);
     }
   });
 }
@@ -2629,9 +2744,17 @@ function finishAllWordBankTransfersImmediately() {
     wordBankTransfers.forEach((batch) => {
       bankedScore += Math.max(0, Number(batch.points) || 0);
       releaseWordBankTransferBatch(batch);
+      removeBankRowPair(batch);
     });
     wordBankTransfers = [];
   }
+
+  // Drains have already banked their batch points; only their rows go.
+  scoreDrains.forEach((drain) => {
+    removeBankRowPair(drain);
+    removeBankRowPair(drain.batch);
+  });
+  scoreDrains = [];
 
   scoreDisplayOverride = null;
   updateKeyOutlineReleases();
@@ -2640,7 +2763,7 @@ function finishAllWordBankTransfersImmediately() {
 
 function updateWordBankTransfers(timestamp) {
   wordBankTransferFrameId = 0;
-  if (wordBankTransfers.length === 0) {
+  if (wordBankTransfers.length === 0 && scoreDrains.length === 0) {
     scoreDisplayOverride = null;
     updateScoreDisplay();
     return;
@@ -2689,16 +2812,46 @@ function updateWordBankTransfers(timestamp) {
 
       bankedScore += Math.max(0, Number(batch.points) || 0);
       releaseWordBankTransferBatch(batch);
+      // The drain runs at a fixed rate, so its length is set once from the amount at creation.
+      const amount = Math.max(0, Number(batch.points) || 0) + batch.outlineCredited;
+      const rate = Number(CONFIG.bankDrainRate);
+      const cap = Math.max(0, Number(CONFIG.bankDrainMaxDuration) || 0);
+      let durationSeconds = 0;
+      if (Number.isFinite(rate) && rate > 0) {
+        durationSeconds = amount / rate;
+        if (cap > 0) durationSeconds = Math.min(durationSeconds, cap);
+      }
+      scoreDrains.push({
+        batch,
+        startTime: performance.now(),
+        durationMs: durationSeconds * 1000,
+        rows: batch.rows
+      });
+      // The last line's step into the full stack total pulses once; the count-down does not.
+      if (batch.rows) pulseBankRowElement(batch.rows.stack);
     });
 
     wordBankTransfers = remaining;
   }
 
+  // A drain that has reached its end gives its rows back.
+  const drainNow = performance.now();
+  let drainFinished = false;
+  scoreDrains = scoreDrains.filter((drain) => {
+    if (bankDrainProgress(drain, drainNow) < 1) return true;
+    removeBankRowPair(drain);
+    removeBankRowPair(drain.batch);
+    drainFinished = true;
+    return false;
+  });
+  // The overall number pulses once when a stack has finished banking into it.
+  if (drainFinished) triggerScoreBankBeat();
+
   updateKeyOutlineReleases();
   computeWordBankTransferScoreOverride();
   updateScoreDisplay();
 
-  if (wordBankTransfers.length > 0) {
+  if (wordBankTransfers.length > 0 || scoreDrains.length > 0) {
     const generation = wordBankTransferGeneration;
     wordBankTransferFrameId = window.requestAnimationFrame((nextTimestamp) => {
       if (generation !== wordBankTransferGeneration) return;
@@ -2708,7 +2861,7 @@ function updateWordBankTransfers(timestamp) {
 }
 
 function ensureWordBankTransferLoop() {
-  if (wordBankTransferFrameId || wordBankTransfers.length === 0) return;
+  if (wordBankTransferFrameId || (wordBankTransfers.length === 0 && scoreDrains.length === 0)) return;
   const generation = wordBankTransferGeneration;
   wordBankTransferFrameId = window.requestAnimationFrame((timestamp) => {
     if (generation !== wordBankTransferGeneration) return;
@@ -2816,6 +2969,7 @@ function updateKeyOutlineReleases() {
   keyOutlineTokens.forEach((token) => {
     if (token.wordCompleted && keyOutlineTokenReady(token)) {
       creditedPoints += token.points;
+      if (token.batch) token.batch.outlineCredited += token.points;
       releasedAny = true;
       flashAndReleaseKeyOutline(token.letter);
       return;
@@ -2876,7 +3030,7 @@ function registerCorrectClickKeyOutline(letter, lineRef) {
   const token = {
     id: nextKeyOutlineTokenId++,
     letter,
-    points: Math.max(0, Number(CONFIG.keyOutlinePoints) || 0),
+    points: Math.max(0, Number(CONFIG.keyOutlinePoints) || 0) * chainMultiplierValue(),
     arrivalLine: lineRef || null,
     departureLine: null,
     departureResolved: false,
@@ -2891,6 +3045,7 @@ function registerCorrectClickKeyOutline(letter, lineRef) {
 }
 
 function beginCompletedWordBankTransfer() {
+  setChainWordCount(0);
   if (!CONFIG.wordBankingEnabled) return 0;
 
   const points = Math.max(0, pendingWordPoints);
@@ -2936,6 +3091,8 @@ function beginCompletedWordBankTransfer() {
     const entry = {
       group,
       points: Math.max(0, Number(group.bankPoints) || 0),
+      basePoints: Math.max(0, Number(group.basePoints) || 0),
+      multiplier: Number(group.multiplier) || 1,
       lineDegrees,
       consumeStartDegrees,
       complete: false,
@@ -2975,8 +3132,11 @@ function beginCompletedWordBankTransfer() {
     consumedDegrees: 0,
     totalDegrees,
     lastTimestamp: now,
-    complete: false
+    complete: false,
+    outlineCredited: 0,
+    rows: null
   };
+  batch.rows = createBankRowsForBatch();
 
   // The oldest aim line starts consuming first. Every newer aim line remains
   // fully visible until the fixed-rate consumed distance reaches its turn.
@@ -3030,6 +3190,7 @@ function setAimTyperStraightLine(enabled) {
     // word in progress are cleared with that word's pending points.
     releaseAllKeyOutlines(false);
     heldWordAwaitingConnector = false;
+    setChainWordCount(0);
     currentWordHasMissedLink = false;
   }
 
@@ -3490,6 +3651,7 @@ function applyConfig() {
     // Banking is off: nothing waits to be eaten, so every outline pays out now.
     releaseAllKeyOutlines(true);
     heldWordAwaitingConnector = false;
+    setChainWordCount(0);
     scoreDisplayOverride = null;
     updateScoreDisplay();
   } else if (!appliedWordBankingEnabled && nextWordBankingEnabled) {
@@ -3497,13 +3659,19 @@ function applyConfig() {
     clearCommittedWordArcs();
     releaseAllKeyOutlines(false);
     heldWordAwaitingConnector = false;
+    setChainWordCount(0);
   }
   appliedWordBankingEnabled = nextWordBankingEnabled;
 
   // Turning stacking off while a perfect word is being held: eat it now.
   const nextPerfectWordStacking = Boolean(CONFIG.perfectWordStackingEnabled);
+  if (appliedPerfectWordStacking && !nextPerfectWordStacking) {
+    // A chain only exists while stacking is on, so the multiplier drops to x1.
+    setChainWordCount(0);
+  }
   if (appliedPerfectWordStacking && !nextPerfectWordStacking && heldWordAwaitingConnector) {
     heldWordAwaitingConnector = false;
+    setChainWordCount(0);
     if (nextWordBankingEnabled) beginCompletedWordBankTransfer();
   }
   appliedPerfectWordStacking = nextPerfectWordStacking;
@@ -3550,6 +3718,9 @@ function applyConfig() {
   root.style.setProperty("--score-offset-x", `${Number(CONFIG.scoreOffsetX) || 0}px`);
   root.style.setProperty("--score-offset-y", `${Number(CONFIG.scoreOffsetY) || 0}px`);
   root.style.setProperty("--score-offset-z", `${Number(CONFIG.scoreOffsetZ) || 0}px`);
+  root.style.setProperty("--bank-rows-font-size", `${Math.max(1, Number(CONFIG.bankRowsFontSize) || 18)}px`);
+  root.style.setProperty("--bank-rows-gap", `${Number(CONFIG.bankRowsGap) || 0}px`);
+  root.style.setProperty("--bank-rows-opacity", String(clamp(Number(CONFIG.bankRowsOpacity) || 0, 0, 1)));
   root.style.setProperty(
     "--score-bank-origin-x",
     `${Number(CONFIG.scoreBankBeatOriginX) || 0}px`
@@ -3666,7 +3837,11 @@ function fireAtCrosshair() {
         // perfect after all, so the whole held stack is eaten now as one
         // connected set. This click starts fresh, so its outline is added after
         // the stack is handed off.
-        if (!committedLineRef && !stayedOnSameKey) beginCompletedWordBankTransfer();
+        if (!committedLineRef && !stayedOnSameKey) {
+          beginCompletedWordBankTransfer();
+        } else {
+          setChainWordCount(chainWordCount + 1);
+        }
       }
     } else if (!committedLineRef && !stayedOnSameKey) {
       currentWordHasMissedLink = true;
