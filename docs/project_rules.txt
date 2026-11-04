@@ -160,7 +160,8 @@ RENDERING PERFORMANCE
 ---------------------
 - The overlay keyboard copies (outline, active) carry no text content. Overlay visuals use `data-key` and pseudo-elements only.
 - Do not reintroduce per-line DOM elements for the box wall grids.
-- These were measured and rejected as performance fixes (plan 022): crosshair blend change, removing `will-change` on keys, hiding unused aim-line segments, flattening idle overlay keys (worse), and `display: block` key letters (worse). Do not reapply them as performance fixes without new measurements.
+- These were measured and rejected as performance fixes (plan 022): crosshair blend change, removing `will-change` on keys, flattening idle overlay keys (worse), and `display: block` key letters (worse). Do not reapply them as performance fixes without new measurements. Measure in Firefox as well as Chromium; they rank costs differently.
+- Unused aim-line groups are `display: none`. Plan 022 rejected this after testing only Chromium with a small pool; in Firefox, unused pieces cost about 3.5x the baseline after a large stack (plan 032).
 
 AIM LERP / CINEMATIC AIM
 - Smoothed aim is optional and currently defaults ON.
@@ -227,12 +228,12 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - Toggling aim lerp, losing pointer lock, blurring the window, or hiding the tab follows lifecycle semantics: IDLE remains IDLE; WAITING remains WAITING; ARMED or DEPARTURE resets to WAITING only if the crosshair still occupies the same departure key; otherwise that attempt becomes silently BROKEN. TRACKING or LANDED becomes BROKEN; BROKEN remains BROKEN. Banked score is preserved.
 - `straightLineEnabled` is the global toggle. Enabling it in the middle of an existing target leaves that target IDLE; the next accepted correct click creates the next WAITING opportunity. Runtime iteration may use `setAimTyperStraightLine(true/false)`.
 - Clean line points are rendered angular distance multiplied by `straightLinePointsPerDegree`. Current default: 1 point per rendered degree before display rounding.
-- The visible aim line is a segmented spherical world-space line made from reusable CSS 3D segment elements inside the gameplay world. It must not become a fixed screen-space line.
+- The visible aim line is a spherical world-space line inside the gameplay world. It must not become a fixed screen-space line. A line that is changing (being drawn or being eaten) is drawn with reusable CSS 3D segment elements; a frozen line is painted on the baked aim-line plane (see BAKED AIM LINES).
 - The aim line maps rendered yaw/pitch onto a fixed invisible spherical shell using `straightLineWorldDistance` (current default 500 world px). Changing this visual radius must never change score.
 - The aim line interpolates linearly in yaw/pitch because gameplay straightness is defined in rendered yaw/pitch space; every intermediate orientation is then mapped through the same fixed-radius shell function. Do not replace this with a generic endpoint great-circle/SLERP path unless gameplay geometry itself changes.
 - TRACKING keeps a fixed start orientation and updates only the last valid end orientation. LANDED freezes both endpoint orientations. BROKEN fades the last-valid/frozen arc rather than extending it through invalid movement.
 - The aim line is an idealized endpoint-to-endpoint visualization, not a historical mouse-path trail. Do not store or draw per-frame path history.
-- Aim-line segment resolution is visual only. `straightLineArcMaxSegments`, `straightLineArcDegreesPerSegment`, and `straightLineArcSegmentOverlap` may change smoothness/seam handling but must never affect score, break logic, settle logic, or landing validity.
+- Aim-line segment resolution is visual only. `straightLineArcMaxSegments`, `straightLineArcDegreesPerSegment`, and `straightLineArcSegmentOverlap` may change smoothness/seam handling but must never affect score, break logic, settle logic, or landing validity. The baked plane uses the same degrees-per-segment and maximum for its painted points.
 - Current aim-line segment defaults: `straightLineArcMaxSegments: 32`, `straightLineArcDegreesPerSegment: 3`, `straightLineArcSegmentOverlap: 0.75`.
 
 MINIMUM BURST MOVEMENT
@@ -302,7 +303,7 @@ WORD-LEVEL BANKING / PERSISTENT SUCCESSFUL AIM LINES
 - The existing cross-word incoming first-letter opportunity remains unchanged. A successful incoming stroke to the first letter of a new word belongs to that new word's pending score and committed aim lines. The first target on initial page load still has no incoming stroke.
 - Multiple visible aim lines use independent reusable geometry groups under the existing `#straightLineWorldLayer` inside the one authoritative `#world`. Do not create separate camera/world transforms per aim line.
 - Geometry-group baseline capacity derives from the maximum current word length rather than a hardcoded word length. The reusable pool may grow beyond that baseline when completed-word transfers overlap new-word geometry, but growth happens only at discrete group acquisition, never inside animation frames.
-- Only the current active aim-line group updates continuously during rendered aim movement. Committed groups remain frozen and require no ordinary per-frame geometry updates.
+- Only the current active aim-line group updates continuously during rendered aim movement. Committed lines remain frozen on the baked plane and require no per-frame work, including while they wait their turn to be eaten.
 - Broken styling, opacity fades, timers, and visual generations are scoped to the affected group so a broken current stroke cannot recolor or fade committed siblings.
 - Accepted correct clicks cancel/release unfinished broken visual state before that group can be reused; stale fade callbacks must never hide a newly reused group.
 - Disabling the straight-line system globally clears the current active aim line, current-word committed aim lines, and pending word points while preserving already banked score.
@@ -351,11 +352,22 @@ CONSUMPTION HEAD
 ----------------
 - While a completed word's aim line is being consumed, the disappearing edge has a brighter leading point. It sits at the visible start of the remaining line and travels with it from the movement start toward the landed end.
 - The head is visual only. It never affects score, consumption rate, beats, or timing.
-- Each reusable aim-line group owns one extra head piece, created with the group. No DOM nodes are created during animation frames.
+- Each reusable aim-line group owns one extra head piece, created with the group. No DOM nodes are created during animation frames. The line being eaten is drawn as 3D pieces, so its head works as before.
 - The head only shows for the line that is actively being consumed. Lines waiting their turn, current strokes, and broken strokes have no head.
 - Normal aim lines rest at 50% opacity (`straightLineOpacity: 0.5`) so the head can stand out.
 - Head feel parameters are CONFIG values: `consumptionHeadOpacity` (default 1.0) and `consumptionHeadLength` (default 1.5 degrees).
 
+
+BAKED AIM LINES
+---------------
+- Frozen aim lines are painted on one `<canvas>` plane inside `#straightLineWorldLayer`, so it moves with the camera. It is world space, not a screen overlay.
+- This works because the camera only rotates around its pivot and never moves: a line projected through the pivot onto any surface looks identical from every view. If the camera ever gains movement, this must be redone.
+- The plane is at `aimLineBakePlaneDistance` from the pivot (default 400), nearer than the keys and the aim shell. It is hidden while it holds no lines and takes no pointer events.
+- A line is painted when it is committed. It leaves the plane and becomes 3D pieces when its turn to be eaten begins. Only the line being drawn and the line being eaten are 3D pieces.
+- A line that does not fit on the plane stays as 3D pieces rather than being cut off. The plane is sized from the cached key geometry and only ever grows.
+- Painting is visual only and must never affect score, breaks, landing, outlines, or eating order. Line data stays on the reusable line groups.
+- Unused groups are `display: none`. `aimLineBakingEnabled: false` keeps every line as 3D pieces, for comparison.
+- `aimLineBakingEnabled`, `aimLineBakePlaneDistance`, and `aimLineBakeResolution` are CONFIG values. `aimLineBakeResolution` is multiplied by `devicePixelRatio`; raise it if lines look soft.
 
 CLICKED KEY OUTLINES
 --------------------

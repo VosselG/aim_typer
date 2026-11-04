@@ -441,6 +441,7 @@ button {
 }
 
 .straight-line-arc-group {
+  display: none;
   position: absolute;
   left: 0;
   top: 0;
@@ -448,6 +449,19 @@ button {
   height: 0;
   pointer-events: none;
   transform-style: preserve-3d;
+}
+
+.straight-line-arc-group.is-shown {
+  display: block;
+}
+
+/* One plane holds every frozen aim line. It sits nearer than the keys and the aim shell. */
+.straight-line-bake-plane {
+  display: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
 }
 
 .straight-line-segment {

@@ -66,6 +66,9 @@ const CONFIG = {
   straightLineArcMaxSegments: 32, // maximum reusable 3D pieces used to draw the spherical aim line.
   straightLineArcDegreesPerSegment: 3, // target angular span per visual segment.
   straightLineArcSegmentOverlap: 0.75, // world px. Tiny overlap that hides seams between aim-line pieces.
+  aimLineBakingEnabled: true,      // true = frozen aim lines are painted on one canvas plane in the world. false = every line stays 3D pieces.
+  aimLineBakePlaneDistance: 400,   // world px from the camera pivot. Must stay nearer than the keys and straightLineWorldDistance.
+  aimLineBakeResolution: 1.5,      // canvas pixels per plane px, before devicePixelRatio. Higher = sharper, more memory.
   straightLineLandedExitGraceMs: 35, // ms. Tiny target-edge flicker grace after a valid landing.
 
   // Aim-line tick sound (procedural Web Audio).
@@ -173,6 +176,18 @@ const straightLineWorldLayer = document.getElementById("straightLineWorldLayer")
 let straightLineArcGroups = [];
 let activeArcGroup = null;
 let committedWordArcs = [];
+// Frozen aim lines are painted once on this single plane instead of being kept
+// as many 3D pieces. The camera only rotates around its pivot, so a line projected
+// through the pivot onto any surface looks identical from every view.
+const bakedLineCanvas = document.createElement("canvas");
+bakedLineCanvas.className = "straight-line-bake-plane";
+straightLineWorldLayer.appendChild(bakedLineCanvas);
+const bakedLineContext = bakedLineCanvas.getContext("2d");
+let bakedArcGroups = [];
+let bakedLinePaintQueued = false;
+let bakedPlaneHalfWidth = 0;
+let bakedPlaneHalfHeight = 0;
+let bakedPlaneScale = 1;
 let wordBankTransfers = [];
 let wordBankTransferFrameId = 0;
 let scoreDrains = [];
@@ -916,7 +931,7 @@ function clearArcGroupSegments(group) {
   });
   hideArcGroupHead(group);
   group.activeSegmentCount = 0;
-  group.element.classList.remove("is-broken");
+  group.element.classList.remove("is-broken", "is-shown");
   group.broken = false;
 }
 
@@ -928,6 +943,7 @@ function resetArcGroup(group, release = true) {
     group.lineRef.finished = true;
     group.lineRef = null;
   }
+  unbakeArcGroup(group);
   clearArcGroupFadeTimer(group);
   group.visualGeneration += 1;
   clearArcGroupSegments(group);
@@ -962,7 +978,9 @@ function createStraightLineArcGroup(segmentCount) {
     endPitch: null,
     bankPoints: 0,
     basePoints: 0,
-    multiplier: 1
+    multiplier: 1,
+    baked: false,
+    bakedPoints: null
   };
 
   for (let index = 0; index < segmentCount; index += 1) {
@@ -1037,10 +1055,12 @@ function ensureStraightLineArcGroupPool() {
     .filter(Boolean);
 
   straightLineArcGroups.forEach((group) => clearArcGroupFadeTimer(group));
-  straightLineWorldLayer.innerHTML = "";
+  straightLineArcGroups.forEach((group) => group.element.remove());
   straightLineArcGroups = [];
   activeArcGroup = null;
   committedWordArcs = [];
+  bakedArcGroups = [];
+  queueBakedLinePaint();
 
   const rebuiltCount = Math.max(
     requiredGroupCount,
@@ -1055,7 +1075,7 @@ function ensureStraightLineArcGroupPool() {
     const group = acquireFreeArcGroup(false);
     Object.assign(group, snapshot, { inUse: true, committed: true, broken: false });
     committedWordArcs.push(group);
-    renderArcGroup(group, false);
+    placeCommittedArc(group);
   });
 
   if (activeSnapshot) {
@@ -1098,6 +1118,158 @@ function releaseActiveArcGroup() {
   if (!activeArcGroup) return;
   releaseArcGroup(activeArcGroup);
   activeArcGroup = null;
+}
+
+function bakedPlaneDistance() {
+  return Math.max(50, Number(CONFIG.aimLineBakePlaneDistance) || 400);
+}
+
+// Where the ray from the camera pivot through this orientation meets the plane.
+function bakedPlanePoint(yawDegrees, pitchDegrees) {
+  const yaw = degreesToRadians(yawDegrees);
+  const pitch = degreesToRadians(pitchDegrees);
+  const cosPitch = Math.cos(pitch);
+  const forward = cosPitch * Math.cos(yaw);
+  if (forward < 0.2) return null;
+
+  const distance = bakedPlaneDistance();
+  return {
+    x: distance * cosPitch * Math.sin(yaw) / forward,
+    y: distance * Math.sin(pitch) / forward
+  };
+}
+
+// Same yaw/pitch interpolation as the 3D pieces. Null means the line does not
+// fit on the plane, so it stays as 3D pieces instead of being cut off.
+function bakedPointsForArc(group) {
+  const deltaYaw = group.endYaw - group.startYaw;
+  const deltaPitch = group.endPitch - group.startPitch;
+  const degreesPerSegment = Math.max(0.25, Number(CONFIG.straightLineArcDegreesPerSegment) || 3);
+  const steps = clamp(
+    Math.ceil(Math.hypot(deltaYaw, deltaPitch) / degreesPerSegment),
+    1,
+    group.segments.length
+  );
+  const points = [];
+
+  for (let index = 0; index <= steps; index += 1) {
+    const t = index / steps;
+    const point = bakedPlanePoint(group.startYaw + deltaYaw * t, group.startPitch + deltaPitch * t);
+    if (!point || Math.abs(point.x) > bakedPlaneHalfWidth || Math.abs(point.y) > bakedPlaneHalfHeight) {
+      return null;
+    }
+    points.push(point);
+  }
+
+  return points;
+}
+
+function paintBakedLines() {
+  bakedLinePaintQueued = false;
+  const width = bakedLineCanvas.width;
+  const height = bakedLineCanvas.height;
+  bakedLineContext.setTransform(1, 0, 0, 1, 0, 0);
+  bakedLineContext.clearRect(0, 0, width, height);
+
+  // An empty plane is not drawn at all.
+  bakedLineCanvas.style.display = bakedArcGroups.length > 0 ? "block" : "none";
+  if (bakedArcGroups.length === 0) return;
+
+  const thickness = Math.max(0.25, Number(CONFIG.straightLineThickness) || 1);
+  const shellRadius = Math.max(1, Number(CONFIG.straightLineWorldDistance) || 500);
+  bakedLineContext.setTransform(bakedPlaneScale, 0, 0, bakedPlaneScale, width / 2, height / 2);
+  bakedLineContext.strokeStyle = validHexColor(CONFIG.straightLineColor, "#ffffff");
+  bakedLineContext.globalAlpha = clamp(CONFIG.straightLineOpacity, 0, 1);
+  // Same on-screen width as a piece on the aim shell.
+  bakedLineContext.lineWidth = thickness * bakedPlaneDistance() / shellRadius;
+  bakedLineContext.lineCap = "butt";
+  bakedLineContext.lineJoin = "round";
+
+  bakedArcGroups.forEach((group) => {
+    bakedLineContext.beginPath();
+    group.bakedPoints.forEach((point, index) => {
+      if (index === 0) bakedLineContext.moveTo(point.x, point.y);
+      else bakedLineContext.lineTo(point.x, point.y);
+    });
+    bakedLineContext.stroke();
+  });
+}
+
+// Runs after the current task and before the browser draws, so several changes
+// share one repaint and a line swapping to or from pieces never skips a frame.
+function queueBakedLinePaint() {
+  if (bakedLinePaintQueued) return;
+  bakedLinePaintQueued = true;
+  queueMicrotask(paintBakedLines);
+}
+
+function unbakeArcGroup(group) {
+  if (!group || !group.baked) return;
+  group.baked = false;
+  group.bakedPoints = null;
+  bakedArcGroups = bakedArcGroups.filter((candidate) => candidate !== group);
+  queueBakedLinePaint();
+}
+
+function bakeArcGroup(group) {
+  if (!CONFIG.aimLineBakingEnabled || !group?.inUse || !arcGroupHasGeometry(group)) return false;
+
+  const points = bakedPointsForArc(group);
+  if (!points) return false;
+
+  group.bakedPoints = points;
+  if (!group.baked) {
+    group.baked = true;
+    bakedArcGroups.push(group);
+  }
+  clearArcGroupFadeTimer(group);
+  group.visualGeneration += 1;
+  clearArcGroupSegments(group);
+  queueBakedLinePaint();
+  return true;
+}
+
+// A frozen line goes on the plane when it can, otherwise it stays as 3D pieces.
+function placeCommittedArc(group) {
+  if (bakeArcGroup(group)) return;
+  unbakeArcGroup(group);
+  renderArcGroup(group, false);
+}
+
+// Sized from the cached key geometry. It only ever grows, so a line that already
+// fits never stops fitting after a resize.
+function layoutBakedLinePlane() {
+  const distance = bakedPlaneDistance();
+  const perspective = Number(CONFIG.perspective) || 600;
+  const popDepth = Math.max(0, Number(CONFIG.keyPopDepth) || 0);
+  const margin = 60;
+
+  keyGeometryByLetter.forEach((geometry) => {
+    const model = geometry.hitModel;
+    const scale = distance / Math.max(1, perspective - model.cz - popDepth);
+    bakedPlaneHalfWidth = Math.max(bakedPlaneHalfWidth, (Math.abs(model.cx) + model.halfWidth) * scale + margin);
+    bakedPlaneHalfHeight = Math.max(bakedPlaneHalfHeight, (Math.abs(model.cy) + model.halfHeight) * scale + margin);
+  });
+
+  const planeWidth = Math.ceil(bakedPlaneHalfWidth * 2);
+  const planeHeight = Math.ceil(bakedPlaneHalfHeight * 2);
+  if (planeWidth <= 0 || planeHeight <= 0) return;
+
+  const resolution =
+    Math.max(0.25, Number(CONFIG.aimLineBakeResolution) || 1.5) * (window.devicePixelRatio || 1);
+  bakedPlaneScale = Math.min(resolution, 4096 / planeWidth, 4096 / planeHeight);
+
+  const backingWidth = Math.round(planeWidth * bakedPlaneScale);
+  const backingHeight = Math.round(planeHeight * bakedPlaneScale);
+  if (bakedLineCanvas.width !== backingWidth) bakedLineCanvas.width = backingWidth;
+  if (bakedLineCanvas.height !== backingHeight) bakedLineCanvas.height = backingHeight;
+
+  bakedLineCanvas.style.width = `${planeWidth}px`;
+  bakedLineCanvas.style.height = `${planeHeight}px`;
+  bakedLineCanvas.style.marginLeft = `${-planeWidth / 2}px`;
+  bakedLineCanvas.style.marginTop = `${-planeHeight / 2}px`;
+  bakedLineCanvas.style.transform = `translateZ(${perspective - distance}px)`;
+  queueBakedLinePaint();
 }
 
 function clearCommittedWordArcs() {
@@ -1381,6 +1553,14 @@ function renderArcGroupRange(group, fromT = 0, toT = 1, broken = false, showHead
     return;
   }
 
+  if (!group.element.classList.contains("is-shown")) {
+    group.element.classList.add("is-shown");
+    // A line being drawn keeps its normal fade-in. Without this style read, a group
+    // leaving display: none would not transition. A committed line must not fade:
+    // it replaces its painted copy in the same frame.
+    if (!group.committed) void window.getComputedStyle(group.segments[0]).opacity;
+  }
+
   const visibleStartYaw = group.startYaw + fullDeltaYaw * safeFrom;
   const visibleStartPitch = group.startPitch + fullDeltaPitch * safeFrom;
   const visibleEndYaw = group.startYaw + fullDeltaYaw * safeTo;
@@ -1446,7 +1626,7 @@ function renderStraightLineArc(broken = false) {
 function rerenderCommittedWordArcs() {
   committedWordArcs.forEach((group) => {
     if (group.inUse && group.committed && arcGroupHasGeometry(group)) {
-      renderArcGroup(group, false);
+      placeCommittedArc(group);
     }
   });
 }
@@ -2499,7 +2679,7 @@ function commitLandedStrokeToCurrentWord() {
     // Lets key outlines know when the eating reaches or leaves this line.
     group.lineRef = { started: false, finished: false };
     lastCommittedLineRef = group.lineRef;
-    renderArcGroup(group, false);
+    placeCommittedArc(group);
     if (!committedWordArcs.includes(group)) committedWordArcs.push(group);
     activeArcGroup = null;
   }
@@ -2705,17 +2885,30 @@ function renderSequentialWordBankBatch(batch) {
       return;
     }
 
+    // Waiting its turn: a painted line needs no work at all.
     if (entryProgress <= 1e-9) {
-      renderArcGroupRange(group, 0, 1, false);
+      if (!group.baked) renderArcGroupRange(group, 0, 1, false);
       return;
     }
 
+    // Its turn: it leaves the plane and becomes 3D pieces while it is eaten.
+    if (group.baked) unbakeArcGroup(group);
     renderArcGroupRange(group, entryProgress, 1, false, true);
   });
 }
 
 function rerenderWordBankTransferArcs() {
   wordBankTransfers.forEach((batch) => {
+    // Lines still waiting their turn follow the current baking settings.
+    batch.entries.forEach((entry, index) => {
+      if (
+        entry?.group?.inUse &&
+        !entry.complete &&
+        sequentialWordBankEntryProgress(batch, index) <= 1e-9
+      ) {
+        placeCommittedArc(entry.group);
+      }
+    });
     renderSequentialWordBankBatch(batch);
   });
 }
@@ -3631,6 +3824,7 @@ function warpKeys() {
   // Restore the current active/preview states using the freshly calculated
   // local normals.
   updateKeyDimming();
+  layoutBakedLinePlane();
 }
 
 function applyConfig() {
