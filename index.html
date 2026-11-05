@@ -10,66 +10,11 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <main id="scene" class="scene" aria-label="aim_typer 3D aimer">
-    <div id="environmentWorld" class="environment-world" aria-hidden="true">
-      <div id="environment" class="environment-stage"></div>
-    </div>
-
-    <div id="world" class="world">
-      <div id="straightLineWorldLayer" class="straight-line-world-layer" aria-hidden="true"></div>
-
-      <div class="typer-container">
-        <div id="word" class="word" aria-live="polite"></div>
-
-        <div class="keyboard-stack">
-          <div id="keyboard" class="keyboard keyboard-layer keyboard-base" aria-label="On-screen keyboard">
-            <div class="row">
-              <button class="key" data-key="q" tabindex="-1">q</button>
-              <button class="key" data-key="w" tabindex="-1">w</button>
-              <button class="key" data-key="e" tabindex="-1">e</button>
-              <button class="key" data-key="r" tabindex="-1">r</button>
-              <button class="key" data-key="t" tabindex="-1">t</button>
-              <button class="key" data-key="y" tabindex="-1">y</button>
-              <button class="key" data-key="u" tabindex="-1">u</button>
-              <button class="key" data-key="i" tabindex="-1">i</button>
-              <button class="key" data-key="o" tabindex="-1">o</button>
-              <button class="key" data-key="p" tabindex="-1">p</button>
-            </div>
-
-            <div class="row row-middle">
-              <button class="key" data-key="a" tabindex="-1">a</button>
-              <button class="key" data-key="s" tabindex="-1">s</button>
-              <button class="key" data-key="d" tabindex="-1">d</button>
-              <button class="key" data-key="f" tabindex="-1">f</button>
-              <button class="key" data-key="g" tabindex="-1">g</button>
-              <button class="key" data-key="h" tabindex="-1">h</button>
-              <button class="key" data-key="j" tabindex="-1">j</button>
-              <button class="key" data-key="k" tabindex="-1">k</button>
-              <button class="key" data-key="l" tabindex="-1">l</button>
-            </div>
-
-            <div class="row row-bottom">
-              <button class="key" data-key="z" tabindex="-1">z</button>
-              <button class="key" data-key="x" tabindex="-1">x</button>
-              <button class="key" data-key="c" tabindex="-1">c</button>
-              <button class="key" data-key="v" tabindex="-1">v</button>
-              <button class="key" data-key="b" tabindex="-1">b</button>
-              <button class="key" data-key="n" tabindex="-1">n</button>
-              <button class="key" data-key="m" tabindex="-1">m</button>
-            </div>
-          </div>
-
-          <div id="outlineKeyboard" class="keyboard keyboard-layer keyboard-outline" aria-hidden="true"></div>
-          <div id="activeKeyboard" class="keyboard keyboard-layer keyboard-active" aria-hidden="true"></div>
-          <div id="score" class="score" aria-label="Banked points"><span id="scoreValue" class="score-value">0</span><span id="scoreOriginVisualizer" class="score-origin-visualizer" aria-hidden="true"></span><div id="bankRows" class="bank-rows" aria-hidden="true"></div></div>
-        </div>
-      </div>
-    </div>
-  </main>
+  <main id="scene" class="scene" aria-label="aim_typer 3D aimer"></main>
 
   <pre id="flickDebugReadout" class="flick-debug-readout" aria-hidden="true" hidden></pre>
-  <div class="crosshair" aria-hidden="true"></div>
 
+  <script src="render-webgl.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

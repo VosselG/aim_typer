@@ -7,7 +7,8 @@ Project identity
 - Tech: pure HTML, CSS, and JavaScript only.
 - Keep the project simple and easy to run locally by opening index.html.
 - Do not add frameworks, build tools, external libraries, or unnecessary dependencies unless explicitly requested.
-- A migration from CSS 3D to WebGL2 is in progress (plan 034). The default stays CSS until plan 034 step 9.
+- Rendering uses WebGL2 only (render-webgl.js). Without WebGL2 the page shows one plain message.
+- Game logic lives in script.js. All drawing goes through the renderer in render-webgl.js.
 
 Development approach
 --------------------
@@ -81,8 +82,7 @@ Current 3D parameters
 - horizontalDepth: 64
 - verticalDepth: 10
 - curvePower: 1.7
-- followingLetterOpacity: 0.45
-- keyPopDepth: 28
+- - keyPopDepth: 28
 - followingPopRatio: 0.5
 - keyPopDuration: 0.25
 - keyFlashMs: 90
@@ -100,26 +100,26 @@ Removed features
 
 3D world and visual layer architecture
 --------------------------------------
-- The accepted keyboard/gameplay CSS 3D world is authoritative and must not have its perspective, transform origin, or curvature changed by rendering fixes.
-- Mouse-look camera state is a single yaw/pitch source of truth. Any synchronized visual world must receive the exact same camera transform string; no layer may invent its own camera math.
-- The keyboard remains in its original CSS 3D world so its perspective is unchanged.
-- The environment enclosure renders in a separate non-interactive synchronized 3D world behind gameplay. This separation exists specifically so enclosure geometry cannot alter the keyboard's 3D rendering context.
-- Do not reintroduce sibling keyboard worlds, isolation, flattening, or other stacking fixes that alter the accepted keyboard perspective.
+- The accepted keyboard/gameplay 3D world is authoritative and must not have its perspective or curvature changed by rendering fixes. Its geometry comes from CONFIG and the viewport.
+- Mouse-look camera state is a single yaw/pitch source of truth. The renderer receives it through setCamera(yaw, pitch) and builds one view-projection matrix from it; no layer may invent its own camera math.
+- The keyboard, its outlines, the score, the bank rows and the aim lines are all drawn on one WebGL canvas (#glCanvas) in one camera view.
+- The environment enclosure is drawn in that same canvas and view, behind gameplay, and is depth-tested like every other world element.
+- Do not add a second render layer or a separate world that changes the accepted keyboard perspective.
 
 3D environment enclosure
 ------------------------
-- Do not use the previous volumetric X/Y/Z DOM lattice. It was too expensive and must not be reintroduced unless explicitly requested.
+- Do not use a volumetric X/Y/Z lattice. It was too expensive and must not be reintroduced unless explicitly requested.
 - The environment is a lightweight boundary shell that wraps around the whole play area rather than functioning as front-facing scenery.
 - The enclosure is controlled by CONFIG and supports exactly two modes: "box" and "sphere".
 - `environmentShape: "box"` uses a complete six-sided room around the play space: front, back, left, right, ceiling, and floor.
-- Box wall grid markings are drawn as one SVG background per wall element (interior divisions only); they are not a volumetric world lattice and not one element per line.
+- Box wall grid markings are drawn as lines in the room mesh (interior divisions only); they are not a volumetric world lattice and not one object per line.
 - Box face grids draw interior divisions only, never the wall boundaries. The 12 physical cube edges are drawn exactly once as dedicated lines using the same opacity/thickness as ordinary grid lines, preventing bright/thick double-drawn seams.
 - `environmentShape: "sphere"` uses a small number of true 3D latitude/longitude ring elements to define a surrounding spherical shell.
 - Sphere latitude rings must shrink according to the sphere equation as they approach the poles.
-- The enclosure is transparent except for lines/borders, pointer-events disabled, and visually behind gameplay.
-- The enclosure uses the same camera yaw/pitch state as gameplay but lives in a separate synchronized environment world so it cannot modify keyboard perspective.
-- Mouse movement only rotates existing worlds; it must never regenerate enclosure geometry.
-- The enclosure should remain low-cost: box mode uses six wall elements; sphere mode uses only the configured small ring counts.
+- The enclosure is transparent except for lines, takes no input, and is drawn behind gameplay.
+- The enclosure uses the same camera yaw/pitch state as gameplay and is drawn in the same view, so it cannot modify keyboard perspective.
+- Mouse movement only changes the camera; it must never regenerate enclosure geometry.
+- The enclosure should remain low-cost: box mode is six walls; sphere mode uses only the configured small ring counts.
 - Manual shape switching is done with `environmentShape` in CONFIG. Runtime iteration may use `setAimTyperEnvironment("box")` or `setAimTyperEnvironment("sphere")` from DevTools.
 - Current enclosure parameters:
   environmentEnabled: true
@@ -140,8 +140,8 @@ Removed features
 
 3D curvature preservation
 -------------------------
-- Every keyboard layer and every warped key must use transform-style: preserve-3d.
-- Never flatten a keyboard layer to force visual stacking; flattening destroys the visible per-key Z-depth/rotation curvature. Avoid flattening/grouping properties such as isolation:isolate on these 3D layers.
+- Key geometry (position, tilt and curvature) is computed from CONFIG and the viewport, and each key is drawn as a flat face at that geometry.
+- The curvature is part of the key geometry. Changing the depth or warp values changes it on purpose; no rendering step may flatten it.
 - The keyboard bend is a core visual/interaction behavior and must remain visibly 3D after any rendering-layer change.
 - Key pop displacement must be calculated from cached per-key base geometry (`warpZ`, pitch, yaw, and local outward normal) and must not be allowed to influence future curvature measurement.
 - Key geometry is calculated from CONFIG and the viewport, never measured from the page.
@@ -156,14 +156,11 @@ GRID CELL TERMINATION
 - Box enclosure grids must end on complete square cells at every wall boundary.
 - Never leave a partial/cut-off grid cell at a surface edge.
 - Use one shared snapped cell size across box width, height, and depth so adjacent surfaces stay aligned.
-- Interior wall divisions are drawn separately from the twelve physical box edges (the per-wall SVG contains interior divisions only); do not double-draw boundary lines.
+- Interior wall divisions are drawn separately from the twelve physical box edges (the room mesh draws interior divisions only); do not double-draw boundary lines.
 
 RENDERING PERFORMANCE
 ---------------------
-- The overlay keyboard copies (outline, active) carry no text content. Overlay visuals use `data-key` and pseudo-elements only.
-- Do not reintroduce per-line DOM elements for the box wall grids.
-- These were measured and rejected as performance fixes (plan 022): crosshair blend change, removing `will-change` on keys, flattening idle overlay keys (worse), and `display: block` key letters (worse). Do not reapply them as performance fixes without new measurements. Measure in Firefox as well as Chromium; they rank costs differently.
-- Unused aim-line groups are `display: none`. Plan 022 rejected this after testing only Chromium with a small pool; in Firefox, unused pieces cost about 3.5x the baseline after a large stack (plan 032).
+- Measure in Firefox as well as Chromium; they rank costs differently.
 
 AIM LERP / CINEMATIC AIM
 - Smoothed aim is optional and currently defaults ON.
@@ -230,13 +227,13 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - Toggling aim lerp, losing pointer lock, blurring the window, or hiding the tab follows lifecycle semantics: IDLE remains IDLE; WAITING remains WAITING; ARMED or DEPARTURE resets to WAITING only if the crosshair still occupies the same departure key; otherwise that attempt becomes silently BROKEN. TRACKING or LANDED becomes BROKEN; BROKEN remains BROKEN. Banked score is preserved.
 - `straightLineEnabled` is the global toggle. Enabling it in the middle of an existing target leaves that target IDLE; the next accepted correct click creates the next WAITING opportunity. Runtime iteration may use `setAimTyperStraightLine(true/false)`.
 - Clean line points are rendered angular distance multiplied by `straightLinePointsPerDegree`. Current default: 1 point per rendered degree before display rounding.
-- The visible aim line is a spherical world-space line inside the gameplay world. It must not become a fixed screen-space line. A line that is changing (being drawn or being eaten) is drawn with reusable CSS 3D segment elements; a frozen line is painted on the baked aim-line plane (see BAKED AIM LINES).
+- The visible aim line is a spherical world-space line inside the gameplay world. It must not become a fixed screen-space line. A line that is changing (being drawn, broken or eaten) is drawn from the moving buffer; a frozen line is drawn from the frozen buffer (see FROZEN AIM LINES).
 - The aim line maps rendered yaw/pitch onto a fixed invisible spherical shell using `straightLineWorldDistance` (current default 500 world px). Changing this visual radius must never change score.
 - The aim line interpolates linearly in yaw/pitch because gameplay straightness is defined in rendered yaw/pitch space; every intermediate orientation is then mapped through the same fixed-radius shell function. Do not replace this with a generic endpoint great-circle/SLERP path unless gameplay geometry itself changes.
 - TRACKING keeps a fixed start orientation and updates only the last valid end orientation. LANDED freezes both endpoint orientations. BROKEN fades the last-valid/frozen arc rather than extending it through invalid movement.
 - The aim line is an idealized endpoint-to-endpoint visualization, not a historical mouse-path trail. Do not store or draw per-frame path history.
-- Aim-line segment resolution is visual only. `straightLineArcMaxSegments`, `straightLineArcDegreesPerSegment`, and `straightLineArcSegmentOverlap` may change smoothness/seam handling but must never affect score, break logic, settle logic, or landing validity. The baked plane uses the same degrees-per-segment and maximum for its painted points.
-- Current aim-line segment defaults: `straightLineArcMaxSegments: 32`, `straightLineArcDegreesPerSegment: 3`, `straightLineArcSegmentOverlap: 0.75`.
+- Aim-line segment resolution is visual only. `straightLineArcMaxSegments` and `straightLineArcDegreesPerSegment` may change smoothness but must never affect score, break logic, settle logic, or landing validity. Each segment is one quad, so no overlap value is needed.
+- Current aim-line segment defaults: `straightLineArcMaxSegments: 32`, `straightLineArcDegreesPerSegment: 3`.
 
 MINIMUM BURST MOVEMENT
 ----------------------
@@ -303,9 +300,9 @@ WORD-LEVEL BANKING / PERSISTENT SUCCESSFUL AIM LINES
 - The final successful stroke enters pending word state before the completed word is finalized, so it is included exactly once in the word total.
 - When `wordBankingEnabled` is `false`, preserve immediate banking: a LANDED correct click adds its points directly to `bankedScore` and its successful aim line clears immediately.
 - The existing cross-word incoming first-letter opportunity remains unchanged. A successful incoming stroke to the first letter of a new word belongs to that new word's pending score and committed aim lines. The first target on initial page load still has no incoming stroke.
-- Multiple visible aim lines use independent reusable geometry groups under the existing `#straightLineWorldLayer` inside the one authoritative `#world`. Do not create separate camera/world transforms per aim line.
-- Geometry-group baseline capacity derives from the maximum current word length rather than a hardcoded word length. The reusable pool may grow beyond that baseline when completed-word transfers overlap new-word geometry, but growth happens only at discrete group acquisition, never inside animation frames.
-- Only the current active aim-line group updates continuously during rendered aim movement. Committed lines remain frozen on the baked plane and require no per-frame work, including while they wait their turn to be eaten.
+- Multiple visible aim lines use independent reusable line groups. Each group is a plain data record with no DOM node, and the renderer draws all of them in the one canvas and camera view. Do not create separate camera transforms per aim line.
+- Line-group baseline capacity derives from the maximum current word length rather than a hardcoded word length. The reusable pool may grow beyond that baseline when completed-word transfers overlap new-word geometry, but growth happens only at discrete group acquisition, never inside animation frames.
+- Only the current active aim-line group updates continuously during rendered aim movement. Committed lines remain in the frozen buffer and require no per-frame work, including while they wait their turn to be eaten.
 - Broken styling, opacity fades, timers, and visual generations are scoped to the affected group so a broken current stroke cannot recolor or fade committed siblings.
 - Accepted correct clicks cancel/release unfinished broken visual state before that group can be reused; stale fade callbacks must never hide a newly reused group.
 - Disabling the straight-line system globally clears the current active aim line, current-word committed aim lines, and pending word points while preserving already banked score.
@@ -328,7 +325,7 @@ WORD BANK TRANSFER / AIM-LINE CONSUMPTION
 - While a completed word or stack is being eaten, the overall score number holds still. A stack total (the points of its fully eaten lines plus its outline points credited so far) steps up in rows under the keyboard when the eating reaches the end of each line. When the last line is eaten, the stack total drains into the overall total at a fixed rate (`bankDrainRate`, see BANK ROWS). `bankedScore` accounting is unchanged: it still receives each batch's exact points once at completion and each outline's points when it flashes. The displayed overall number is `bankedScore` minus the points still held back for display.
 - Permanent `bankedScore` receives each batch's exact full-precision points once, only when that batch completes. Display rounding remains controlled by `scoreRounding`.
 - Multiple completed-word transfers may overlap. Their geometry groups and score contributions remain independently owned, and the displayed score must never move backward when a batch finishes.
-- Geometry-group capacity may grow on demand at discrete acquisition time when outgoing transfer geometry overlaps the next word. No DOM nodes may be created inside the transfer RAF loop.
+- Line-group capacity may grow on demand at discrete acquisition time when outgoing transfer geometry overlaps the next word. No DOM nodes may be created inside the transfer frame loop.
 - Resize / normal CONFIG re-rendering preserves each transfer's current consumed distance; already-consumed geometry must never regrow. If segment-capacity changes require a pool rebuild, active completed-word transfers are force-finished exactly first so no earned points are lost.
 - Broken-line fading remains a separate system using `straightLineFadeDuration`; successful transfer consumption does not use the broken fade.
 - Disabling the straight-line system force-finishes any already-earned completed-word transfer batches before current-word line state is cleared.
@@ -354,29 +351,26 @@ CONSUMPTION HEAD
 ----------------
 - While a completed word's aim line is being consumed, the disappearing edge has a brighter leading point. It sits at the visible start of the remaining line and travels with it from the movement start toward the landed end.
 - The head is visual only. It never affects score, consumption rate, beats, or timing.
-- Each reusable aim-line group owns one extra head piece, created with the group. No DOM nodes are created during animation frames. The line being eaten is drawn as 3D pieces, so its head works as before.
+- Each reusable aim-line group owns its consumption head data. The renderer draws the head as part of the moving line, and no DOM nodes are created during animation frames. The line being eaten is drawn from the moving buffer, so its head works as before.
 - The head only shows for the line that is actively being consumed. Lines waiting their turn, current strokes, and broken strokes have no head.
 - Normal aim lines rest at 50% opacity (`straightLineOpacity: 0.5`) so the head can stand out.
 - Head feel parameters are CONFIG values: `consumptionHeadOpacity` (default 1.0) and `consumptionHeadLength` (default 1.5 degrees).
 
 
-BAKED AIM LINES
----------------
-- Frozen aim lines are painted on one `<canvas>` plane inside `#straightLineWorldLayer`, so it moves with the camera. It is world space, not a screen overlay.
-- This works because the camera only rotates around its pivot and never moves: a line projected through the pivot onto any surface looks identical from every view. If the camera ever gains movement, this must be redone.
-- The plane is at `aimLineBakePlaneDistance` from the pivot (default 400), nearer than the keys and the aim shell. It is hidden while it holds no lines and takes no pointer events.
-- A line is painted when it is committed. It leaves the plane and becomes 3D pieces when its turn to be eaten begins. Only the line being drawn and the line being eaten are 3D pieces.
-- A line that does not fit on the plane stays as 3D pieces rather than being cut off. The plane is sized from the cached key geometry and only ever grows.
-- Painting is visual only and must never affect score, breaks, landing, outlines, or eating order. Line data stays on the reusable line groups.
-- Unused groups are `display: none`. `aimLineBakingEnabled: false` keeps every line as 3D pieces, for comparison.
-- `aimLineBakingEnabled`, `aimLineBakePlaneDistance`, and `aimLineBakeResolution` are CONFIG values. `aimLineBakeResolution` is multiplied by `devicePixelRatio`; raise it if lines look soft.
+FROZEN AIM LINES
+-----------------
+- Frozen aim lines (committed, or waiting to be eaten) are kept in one frozen vertex buffer that the renderer draws. Nothing is painted, and no plane is used.
+- A line is in exactly one buffer at each draw: frozen, or moving (being drawn, broken or eaten). A line changes buffer in the same draw as its state changes.
+- A frozen line needs no per-frame work, including while it waits its turn to be eaten.
+- Every line with geometry can be frozen. There is no size limit, and no line is cut off.
+- Freezing is visual only and must never affect score, breaks, landing, outlines, or eating order. Line data stays on the reusable line groups.
 
 CLICKED KEY OUTLINES
 --------------------
 - Every correct click puts a plain outline around that key. It is a thin square border, no glow, no rounded corners.
 - It uses the aim line color, thickness, and opacity (`straightLineColor`, `straightLineThickness`, `straightLineOpacity`), so changing the aim line look changes the outline too.
 - It sits on the key's resting position and never pops with the key. The key itself deactivates exactly as before.
-- Outlines are drawn in their own layer (`outlineKeyboard`) that copies the keyboard curve, like the active layer. They never take part in hit testing.
+- Outlines are drawn in their own layer, after the key faces, in the same canvas. They never take part in hit testing.
 - Outlines only exist while the straight-line system and word banking are both enabled.
 - An outline disappears when the eating of the finished word's lines reaches it: it flashes (`keyOutlineFlashOpacity`, `keyOutlineFlashMs`), then disappears instantly.
 - Release rule: the line arriving at a key must be fully eaten, and the line leaving that key must have started being eaten. Line one eats from outline A to outline B, B flashes as line two starts.
@@ -438,5 +432,38 @@ BANK ROWS
 - When the last line is eaten, the stack total drains into the overall total at a fixed rate of `bankDrainRate` points per second (linear, no easing), never longer than `bankDrainMaxDuration`, so a bigger stack takes proportionally longer. The pair is removed when the drain finishes.
 - The rows are display only. They never change how points are earned, multiplied, locked, or banked.
 - The equation row is `base × multiplier = worth`. The multiplier pulses only when its value changes (not on first appearance). The worth pulses each time the eating reaches the end of a line. A draining stack keeps its last equation visible until the drain ends.
+- The base in the equation row counts up from 0 to the line's full base points in step with that line's eating (the fraction of the line eaten), and resets to 0 when the next line begins to be eaten. The worth and the multiplier show their full values for the whole line. The last line's full base stays on screen while the stack drains. Display only: it never changes how points are earned, multiplied, locked or banked.
+- The base number is drawn right-aligned inside a slot as wide as its final text, so the rest of the equation does not move while it counts.
 - Row pulses use `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration`, and restart rather than stack. They touch only the multiplier or worth span, never the stack row, the container, or the overall number.
 - `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsDecimals`, `bankDrainRate`, `bankDrainMaxDuration`, `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration` are CONFIG values.
+
+WEBGL RENDERER
+--------------
+- WebGL2 is the only renderer (render-webgl.js). Without WebGL2 the page shows one plain message, and no game input is accepted.
+- The WebGL canvas (#glCanvas) is the whole game view. It draws the keys as flat colored faces, and a round 5 CSS px crosshair dot that inverts what is behind it.
+- Key colors come from CONFIG through validHexColor. Priority: flash, then hover, then target, then following, then inactive.
+- The letters on the keys are drawn at 18 px, or 14 px at 720 px wide and below. Each letter sits centered on its key face, 0.5 px out along the normal. WEBGL_LETTER_NUDGE_Y_PX is 0, because the letter centers matched the former CSS letters within 0.56 px when they were compared (plan 034 step 5).
+- The word is drawn centered at the same word size (plan 034 step 8), with the same 0.08 em spacing after every letter, including the last. Typed letters are #707070 and remaining letters #ffffff.
+- The room (box or sphere) is built from CONFIG: the same line width, the same opacities, and the same interior grid lines on the box. Sphere major rings use environmentMajorOpacity.
+- The glyph atlas is built for the font family and weight in CONFIG, with mipmaps and anisotropic filtering where the browser has them. It is rebuilt when the web font loads.
+- Clicked-key outlines are drawn in WebGL, after the key faces. Each ring is the key's box with a border of straightLineThickness inside it, at the resting position moved 0.5 px toward the player in z (never along the normal, and it never pops). It uses straightLineColor at straightLineOpacity, or keyOutlineFlashOpacity while flashing. It appears and goes at once, with no fade. A popped key in front covers its resting ring.
+- The score number, its beat, the bank rows, their pulses and the origin dot are drawn in WebGL, after the keys, letters and lines. Depth is tested and not written, so keys in front cover them.
+- The score number is bold, in scoreColor at scoreBrightness, centered at scoreOffsetX; its center y is worldHeight / 2 + scoreOffsetY + scoreFontSize / 2. scoreEnabled false hides the number, the rows and the dot.
+- The beat scales the number about its origin (scoreBankBeatOriginX/Y), moves it in z by scoreBankBeatDepth, and brightens it by the number's own peak (scoreBankFlashBrightness / scoreBrightness). The out leg uses ease-out over scoreBankBeatInDuration and the back leg uses ease over scoreBankBeatOutDuration. A new beat restarts from rest. The rows are not affected by the beat.
+- Bank rows: each pair is the equation (base × mult = worth) above the stack. The newest pair is nearest the score, with bankRowsGap between pairs. Each row is centered on scoreOffsetX. Row color is scoreColor at scoreBrightness, with bankRowsOpacity.
+- Row pulses scale one part about its own center (bankRowPulseScale, ease-out then ease), without moving its neighbors. A new pulse restarts it.
+- The score's glyphs come from the atlas for scoreFontFamily at weight 700. They are written into one buffer, rebuilt only when the text changes or a beat or pulse runs. There are no texture uploads per frame.
+- A beat or pulse keeps the frames coming until it ends; after that the still screen draws nothing.
+- Every element of the game is drawn by this renderer: keys, letters, word, room, aim lines, outlines, score, bank rows and the crosshair.
+- Aim lines are drawn in WebGL. A line is in exactly one buffer at every draw: frozen (committed, or waiting to be eaten) or moving (being drawn, broken, or eaten). Both buffers are rebuilt in draw(), so commit and the start of eating take effect in the same frame.
+- Each line segment is its own quad, with its own alpha, so the segments do not overlap and no bright dots appear at the joins.
+- The drawn line uses straightLineThickness across the sideways direction of lineFacingBasis, on the straightLineWorldDistance shell. Its points are the yaw/pitch points of the line, interpolated straight in yaw and pitch.
+- A segment of the line being drawn fades in linearly over straightLineFadeDuration, from the moment that segment first becomes active. A committed line has no fade.
+- A broken line turns straightLineBrokenColor at once, then each segment fades from its current alpha to 0. A segment at alpha a takes straightLineFadeDuration * a / straightLineOpacity, so a steady segment takes the full duration, and a segment still fading in leaves at the same speed.
+- A line being eaten draws only its remaining part, with the consumption head. It does not fade in.
+- Aim lines are drawn after the keys and letters: depth is tested against the keys, depth is not written, and the lines blend.
+- freezeLine returns true for every line that has geometry (arcGroupHasGeometry), with no size limit.
+- The renderer reads game state and never changes it. Sound reads game state only, so it does not depend on any DOM.
+- ?webglAntialias=false and ?webglPowerPreference=high-performance override CONFIG for the GPU cost test only. The defaults are unchanged.
+- The WebGL renderer draws only when something changed. A still screen draws nothing.
+- The word is announced to screen readers through a visually hidden aria-live element while the word is not drawn.

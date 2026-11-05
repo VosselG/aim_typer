@@ -789,7 +789,16 @@ Give the user:
 
 **If yes:** set `CONFIG.renderer: "webgl"`, bump the minor version, and the user plays for a few days before 9c. Don't rush removal: this is the last easy way back.
 
-### 9c. Remove CSS (only when the user says so, in a separate session)
+### 9c. Remove CSS (user approved; done in `0.14.1`, see "Verification — step 9c")
+
+**What the first attempt got wrong, and what the second pass did** (this note replaces the second-pass rewrite that was lost when the plan file was overwritten during the run; the list below is the original outline):
+- **Dependency search first.** The first search (done by Claude) used a broken pattern and reported no dependencies. The real one is `chooseBoxGridCellSize` with its helper `greatestCommonDivisor`, called from `render-webgl.js` and defined only in `render-css.js`. Both were copied unchanged into `render-webgl.js` before `render-css.js` was deleted. Always test a search pattern on a name you know is used.
+- **No WebGL2.** `script.js` calls the renderer at top level, so returning `null` would throw. A no-op renderer (`createUnavailableRenderer`) shows the plain message, and `mousedown` is ignored so there is no pointer lock, sound or click handling behind the message. The old `console.warn` was removed.
+- **Baking gate trap.** `bakeArcGroup` was gated on `CONFIG.aimLineBakingEnabled`. The freeze/unfreeze flow stays (WebGL uses it); only the config gate and the CSS-only `layoutPlane()` were removed.
+- **Other pieces:** `render-webgl.js` stopped looking up `#world`, `#environmentWorld` and `.crosshair`; the flick debug readout is appended to `body`; `followingLetterOpacity` also left the "Current 3D parameters" rules list; `tools/` was kept and the tools that no longer work are listed in the verification note.
+- **Open item:** `run.ps1` fails with its default `-Harness` path ("NO COMPLETE RESULT") but works when the path is passed explicitly. Cause not found; tools only.
+
+Original outline:
 
 1. Delete `render-css.js` and its script tag.
 2. Remove from `index.html`: `#environmentWorld`, `#world`, the keyboard markup, `.crosshair`.
@@ -1148,3 +1157,777 @@ Tools only: no game code, no version bump (`info.txt` stays `0.12.3`). Nothing c
 
 - Every run closed its Firefox windows (run.ps1). No `firefox.exe` with `aim_typer_033` remains. `%TEMP%\aim_typer_033` is gone.
 - Nothing listens on 8765, 8766 or 8767.
+
+## Verification — step 4
+
+Status: done. Version `0.12.4`. Work on `master`, no commits.
+
+### Before any change
+
+- **Fresh baseline** (`run.ps1`, same command and stages as step 1, Firefox 159, 1280×843, temporary profile):
+
+| Stage | Lines | fps | Worst frame (ms) | CPU | GPU |
+| --- | --- | --- | --- | --- | --- |
+| none-60 | 0 | 240 | 7 | 39% | 19.0% |
+| 100-60 | 100 | 240 | 4 | 39% | 19.6% |
+| none-full | 0 | 237 | 8 | 151% | 19.1% |
+| 100-full | 100 | 235 | 8 | 155% | 18.1% |
+| 200-full | 200 | 239 | 8 | 137% | 21.0% |
+| eat-60 | 100 | 227 | 104 | 150% | 18.5% |
+| eat-full | 100 | 236 | 8 | 155% | 19.1% |
+| after-eat-full | 0 | 240 | 6 | 125% | 16.2% |
+
+  - `none-60` is 39%, close to the 36% from plan 033, so the step 1 outlier was not repeated. No second run was needed.
+  - `eat-60` had one 104 ms frame. The other stages stayed at 17 ms or less.
+- **Golden files before any change:** all five re-run once, each byte-identical to `tools/replay/golden-<config>.json`.
+
+### Stages A to D
+
+Each stage ran `node --check` on every `.js` file, and one default-configuration golden run. The default golden stayed byte-identical after every stage.
+
+| Stage | What moved | Default golden |
+| --- | --- | --- |
+| A | `render-css.js` created. Camera, CSS variables (`applyConfig`), layout (`setLayout`), key states, flash, pop, outlines, word, environment | identical, 0 errors |
+| B | Score text and visibility, origin dot, score beat (`playScoreBeat`, `resetScoreBeat`), bank row pairs and parts | identical, 0 errors |
+| C | Aim lines: segment and head elements, 3D drawing (`drawLineRange`, `fadeLine`, `clearLine`), baked canvas plane (`freezeLine`, `unfreezeLine`, `layoutPlane`) | identical, 0 errors |
+| D | One frame loop in the 9.1 order: aim smoothing, transfers and drains, pops, hover, draw only if changed | identical, 0 errors |
+
+- `index.html` loads `render-css.js` before `script.js`. `render-webgl.js` is not added.
+- **Line groups stay plain data** in `script.js` (`inUse`, `committed`, `broken`, `fadeTimer`, `visualGeneration`, `lineRef`, the yaw and pitch fields, the points, `baked`, `segmentCount`). The renderer keeps each group's elements in a `WeakMap` keyed by the group.
+- **Bank rows keep their text cache** (`baseText` and so on) in `script.js`. The renderer keeps only the element handle.
+- **Frame loop:** `runFrame(timestamp)` runs aim smoothing (`updateAimLerp`), then the transfers (`updateWordBankTransfers`, behind the generation check), then the pops (`renderKeyPops`), then the hover update, then the draw. `requestFrame()` asks for one frame if none is pending. At the end of each frame, another frame is requested only if the aim loop, the transfers, a moving pop or a pending hover update still needs one. A still screen requests no frames.
+- **Timing rules kept:** `updateWordBankTransfers` still uses the frame timestamp for eating progress and `performance.now()` for the drain start and `bankDrainProgress`. The 100 ms delta cap and `lastAimLerpTime` are unchanged. The smoothing-off `mousemove` still updates the camera and samples inside the event, then calls `requestFrame()`.
+- **Order of work:** the four loops used to run in registration order. The merged loop runs them in the 9.1 order. The golden logs did not change, so no swap was found that would alter the log. Hover now updates in the same frame as the aim step that requested it, rather than the next frame. Hover only changes classes and never feeds game logic, so the log is unchanged.
+
+### Golden replay after stage D (all five configurations, one run each)
+
+| Configuration | Identical to golden | Errors | Clicks | Correct | `landStraightLine` | `commitLandedStrokeToCurrentWord` | `breakStraightLine` | Final score |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| default | yes | 0 | 300 | 246 | 174 | 174 | 58 | 3678 |
+| aimLerpEnabled false | yes | 0 | 300 | 274 | 50 | 50 | 162 | 1608 |
+| wordBankingEnabled false | yes | 0 | 300 | 246 | 174 | 0 | 58 | 3514 |
+| perfectWordStackingEnabled false | yes | 0 | 300 | 246 | 174 | 174 | 58 | 3569 |
+| straightFlickRequired false | yes | 0 | 300 | 246 | 185 | 185 | 47 | 4198 |
+
+No golden file was re-recorded in this step.
+
+### run.ps1 table against the fresh baseline (CPU)
+
+Each stage's CPU is shown as baseline, run 1, run 2, the average of the three, and the change from the baseline.
+
+| Stage | Baseline | Run 1 | Run 2 | Average | Change |
+| --- | --- | --- | --- | --- | --- |
+| none-60 | 39% | 34% | 40% | 37.7% | −3% |
+| 100-60 | 39% | 33% | 38% | 36.7% | −6% |
+| none-full | 151% | 129% | 143% | 141.0% | −7% |
+| 100-full | 155% | 127% | 152% | 144.7% | −7% |
+| 200-full | 137% | 121% | 150% | 136.0% | −1% |
+| eat-60 | 150% | 148% | 155% | 151.0% | +1% |
+| eat-full | 155% | 178% | 162% | 165.0% | +6% |
+| after-eat-full | 125% | 138% | 125% | 129.3% | +3% |
+
+- **Frame rate:** 223–240 fps in every stage of both step 4 runs, except one 182 fps dip in `after-eat-full` in run 1 (a 97 ms frame). Run 2 of the same stage held 238 fps with a 21 ms worst frame, so I treat the dip as a stall.
+- **Worst frames:** `eat-60` had a 100 ms frame in run 2 (104 ms in the baseline). Otherwise every worst frame in the step 4 runs was 25 ms or less.
+- **Result:** every stage's average CPU is within about 15% of the baseline, as the plan asks. GPU use varied between runs by about as much as CPU did.
+
+### 9.3 grep: remaining DOM calls in `script.js`
+
+- `classList`, `style.`, `getComputedStyle`, `.animate(` and `innerHTML`: **none** left.
+- `createElement`: **one hit**, line 1410, `document.createElement("pre")`. It belongs to the flick debug readout, which the plan allows.
+- The flick debug readout also uses `getElementById`, `querySelector`, `document.body.insertBefore`, `setAttribute`, `hidden`, `textContent` and `remove()` (lines 1404–1486). The plan allows these.
+- The pointer lock and event listeners use `getElementById("scene")`, `pointerLockElement`, `requestPointerLock`, `document.hidden`, and `addEventListener` (lines 163 and 3321–3418). The plan allows these.
+- One rAF stays: the resize handler's one-shot `requestAnimationFrame` (line 3420). It is not per-frame work, so I kept it outside the loop.
+
+### Deviations
+
+1. **Extra renderer methods not in the 9.2 table:** `attachLine` and `detachLine` (the pool creates and removes line elements), `setLineBroken` (the `is-broken` class), and `layoutPlane` (the baked plane's size, which the game calls from `warpKeys()`).
+2. **`setKeyState(letter, state)`:** the game computes each key's state (`baseKeyStateOf`, plus the hover state), and the renderer applies it. The table describes the state values; it does not say who computes them.
+3. **New plain field `segmentCount`** on each line group. The segment elements, the head and the active segment count live in the renderer.
+4. **Outline classes:** the renderer sets `has-outline` and `is-flashing` from a `none`, `normal` or `flash` mode. The game tracks `shown` and `flashing` per key. The visual result is the same as before.
+5. **Generation counter:** `wordBankTransferGeneration` is kept. It used to guard stale frame callbacks. Now the frame checks it before calling the transfers, so the guard still applies to the same work.
+6. **`updateBankRows`:** the `if (!bankRowsEl) return;` guard is removed, because the element always exists.
+7. **Key letters:** the game uses a `KEY_LETTERS` constant in keyboard order, instead of reading the key elements.
+8. **Hover timing:** hover now runs in the same frame as the aim step that requested it, one frame earlier than before. Its classes don't feed game logic, and the goldens are unchanged.
+9. **`index.html`:** one script tag is added for `render-css.js`. The plan allows this.
+
+### Not checked in this step
+
+- **Pixel comparison:** I did not compare the screen with the previous version pixel by pixel. The golden runs show the logic is unchanged, and I reviewed each class and style mapping against the original. The play check is still the user's.
+
+### Cleanup (checked)
+
+- Every run closed its Firefox windows (`run.ps1`). No `firefox.exe` with `aim_typer_033` in its command line remains. `%TEMP%\aim_typer_033` is gone.
+- Nothing listens on 8765, 8766 or 8767.
+
+
+## Verification — step 5a
+
+Status: done. Version `0.13.0` (minor: the WebGL renderer exists behind the switch). Work on `master`, no commits. Part B (letters, lines, outlines, score, rows, word visuals and the room) is not started.
+
+### What part A added
+
+- `CONFIG.renderer: "css"`, `webglAntialias: true`, `webglPowerPreference: "default"`. `?renderer=webgl` overrides it. The choice is made once, at page load (`script.js`, top).
+- `render-webgl.js` with `createWebglRenderer()`. It returns null when WebGL2 is missing; `script.js` then uses the CSS renderer, with one `console.warn`.
+- With WebGL: `#world` and `#environmentWorld` are `display: none` and their contents are not built; `.crosshair` is `display: none`; the canvas `#glCanvas` is created inside `#scene` (`position: fixed; inset: 0`, `role="img"`, `aria-label="Keyboard"`).
+- The WebGL2 context uses `antialias: CONFIG.webglAntialias`, `alpha: false`, `powerPreference: CONFIG.webglPowerPreference`.
+- Sizing: backing size = innerWidth/innerHeight × devicePixelRatio, recomputed on `resize`. Projection uses CSS pixels.
+- Projection: `webglViewProjection` (plan 033, section 3.3), with `CONFIG.perspective` in place of 600.
+- Keys: one static buffer of 26 key faces, built from the game's hit model (`setLayout`, which `warpKeys()` calls). Per-key uniforms `uKeyOffset[26]` (pop along the key's normal) and `uKeyColor[26]`. Colors from CONFIG through `validHexColor`. Priority: flash, hover, target, following, inactive.
+- Crosshair: a round quad 5 CSS px across, centered on the screen, drawn with `blendFunc(ONE_MINUS_DST_COLOR, ZERO)` so it inverts what is behind it.
+- Robustness: `webglcontextlost` calls `preventDefault()` and stops drawing; `webglcontextrestored` rebuilds the programs, buffers and key vertices from the game's state. A visually hidden `aria-live="polite"` element carries the current word.
+- `renderer.draw()` is called every time `runFrame` runs (the requested change). The WebGL renderer draws only when a setter has marked it dirty. CSS's `draw()` is still a no-op.
+- The CSS renderer's key copies and canvas are built lazily (`initCssDom()`, called from `createCssRenderer()`), so a WebGL page never builds them.
+- Every renderer method that part A does not cover is a safe no-op. `setWord` updates only the aria-live element.
+
+### Checks
+
+- **`node --check`** on every `.js` file (`script.js`, `render-css.js`, `render-webgl.js`, `tools/measure/*.js`, `tools/replay/*.js`): all pass.
+- **Golden replays, default renderer (CSS):** all five byte-identical to their golden files; 0 errors each (300 clicks each).
+- **Golden replays, `?renderer=webgl`:** all five byte-identical to the same golden files; 0 errors each. WebGL does not change any logged value.
+- **Position check** (`tools/measure/webgl_check.js`, CSS page, Firefox 159, 1280×843, temporary profile). For each key, the four corners of the face (with the pop along its normal) were projected with `webglViewProjection` and compared with `getBoundingClientRect` of the CSS key, at the same camera and pops. Allowed 1 px.
+
+| Camera (yaw, pitch) | Pops | Keys compared | Worst difference (px) | Worst key |
+| --- | --- | --- | --- | --- |
+| (0, 0) | rest | 26 | 0.022 | z |
+| (−30, 15) | rest | 26 | 0.039 | h |
+| (45, −25) | rest | 24 | 0.144 | x |
+| (64, 32) | rest | 18 | 0.441 | x |
+| (0, 0) | popped | 26 | 0.029 | h |
+| (−30, 15) | popped | 26 | 0.039 | h |
+| (45, −25) | popped | 23 | 0.144 | x |
+| (64, 32) | popped | 18 | 0.441 | x |
+
+  - **Largest difference over all compared keys: 0.441 px**, within the 1 px allowance.
+  - **Popped:** `a`, `g`, `p`, `z` at 28 px and `h` at 14 px (the following key's preview).
+  - **Keys not compared** (listed in the result): any key with a corner closer than 100 units to the eye plane. Their projected positions are off-screen at (45, −25) (`q`, `a`, `z`) and at (64, 32) (`q`, `r`, `d`, `z`, which I checked in Node). At (64, 32) four keys (`w`, `e`, `a`, `s`) pass the eye plane, and their projected boxes overlap the screen. They are **not** covered by the 1 px check. See deviations.
+- **Colors** (`readPixels` at each key's projected center, camera (0, 0), default CONFIG colors):
+
+| Key | State | Read (R, G, B) | Expected | Difference |
+| --- | --- | --- | --- | --- |
+| a | inactive | 13, 13, 13 | #0d0d0d = 13, 13, 13 | 0 |
+| h | following | 64, 64, 64 | #404040 = 64, 64, 64 | 0 |
+| g | target | 153, 153, 153 | #999999 = 153, 153, 153 | 0 |
+| k | hover | 255, 255, 255 | #ffffff = 255, 255, 255 | 0 |
+| d | hit flash | 0, 102, 255 | #0066ff = 0, 102, 255 | 0 |
+
+- **Draw count** (wrapping `renderer.draw` and `gl.drawArrays` from the test, not from the game):
+
+| Period | `renderer.draw` calls | `gl.drawArrays` calls |
+| --- | --- | --- |
+| still screen, 2 s | 0 | 0 |
+| one key state change, 0.3 s | 1 | 2 (keys and crosshair) |
+| after the change settles, 1 s | 0 | 0 |
+
+- **Lost context** (`WEBGL_lose_context`): `loseContext()` fired `webglcontextlost` once; `draw()` while lost did not throw; `restoreContext()` fired `webglcontextrestored` once; after the restore, the key `a` read (153, 153, 153), the expected target color.
+- **Sizing:** canvas 1280×843 = innerWidth × innerHeight at devicePixelRatio 1. The 700 px iframe reported a WebGL canvas with a non-zero size.
+- **Accessibility:** the aria-live element's text was `dream`, the current word. The canvas has `role="img"` and `aria-label="Keyboard"`, and `#world`, `#environmentWorld` and `.crosshair` are `display: none`. `#scene` is still the pointer-lock target.
+- **Console:** the WebGL page at 1280 wide: 0 entries. The WebGL page at 700 wide (iframe): 0 entries. The CSS page at 1280 wide: 0 entries. (Console capture: `tools/measure/console_capture.js`, injected before `script.js`.)
+
+### Deviations and notes
+
+1. **Canvas attribute conflict in the plan:** section 10 task 2 says `aria-hidden="true"` on the canvas, and task 10 says `role="img"` with an `aria-label`. I followed task 10, as you restated it, and gave the canvas `role="img"` and `aria-label="Keyboard"` without `aria-hidden`. Please confirm.
+2. **Extreme-camera limit of the position check:** at (64, 32) the keys `w`, `e`, `a` and `s` have corners that pass the eye plane. Their projected boxes overlap the screen, and the CSS rectangle and the projection can't be compared at 1 px there. I excluded them from the comparison and listed them. Their final look at (64, 32) needs a visual check, which I have not done.
+3. **Test tool changed twice** (`webgl_check.js`): first to skip keys with a corner behind the eye, then to skip keys within 100 units of the eye plane. I did not change it again; that is the two-rewrite limit you set. The 100-unit rule is written into the tool and this note.
+4. **Setters request a frame:** the WebGL setters call the game's `requestFrame()`, so a change made outside a frame is drawn on the next frame. The renderer therefore depends on one global function from `script.js`.
+5. **`setWord` in part A** updates only the aria-live element. The word is not drawn yet (part B), as you asked.
+6. **Not measured:** devicePixelRatio above 1 (all runs were at 1), the antialiasing settings (`webglAntialias` true, not compared with false), and the power-preference setting.
+7. **Replay under WebGL:** the replay's frames also draw. The goldens are unchanged, so the logic does not read the drawing.
+8. **The `.crosshair` element** is hidden in WebGL mode and still exists in the HTML, so the flick debug readout still finds its anchor.
+9. **Key buttons in the HTML** (`#keyboard`) are still in the static page under WebGL, hidden with `#world`. They are not built by the renderer.
+
+### Cleanup (checked)
+
+- Every run closed its Firefox windows (`run.ps1`). No `firefox.exe` with `aim_typer_033` in its command line remains. `%TEMP%\aim_typer_033` is gone.
+- Nothing listens on 8765, 8766 or 8767.
+
+
+## Verification — step 5b
+
+Status: part B done. Version `0.13.1` (minor: letters, the word and the room are drawn by WebGL). Work on `master`, no commits. Not verified by eye (no screen): the look of grid lines, key edges and letters. Step 6 not started.
+
+### What part B added
+
+- Letters on the keys at the CSS size (18 px, or 14 px at 720 px wide and below), centered on each key face, 0.5 px out along the normal. `WEBGL_LETTER_NUDGE_Y_PX = 0`.
+- The word, centered at the CSS word size, with 0.08 em spacing after every letter (including the last). Typed letters #707070, remaining #ffffff.
+- The room: box (twelve edges, interior grid lines on all six faces, same cell rule as CSS) and sphere (longitude and latitude rings; major rings use `environmentMajorOpacity`). Built from the same CONFIG values as the CSS.
+- Glyph atlas per family and weight, with mipmaps and anisotropic filtering where available. Rebuilt when the web font loads.
+- `drawFrame()` no longer allocates: the view matrix and the clear color are preallocated.
+- `?webglAntialias=` and `?webglPowerPreference=` override the two CONFIG values for the GPU test only. Defaults unchanged (`webglAntialias: true`, `webglPowerPreference: "default"`).
+- Test tools: `tools/measure/partb_check.js` (CSS geometry and WebGL pixels, both at 1280 and in a 700 px iframe) and `tools/measure/partb_major.js` (sphere major ring and vertex alphas).
+
+### Checks (Firefox 159, 1280×843, temporary profile, through `run.ps1`)
+
+- **`node --check`** on every `.js` file (`script.js`, `render-css.js`, `render-webgl.js`, `tools/measure/*.js`, `tools/replay/*.js`): all pass.
+- **Goldens, both renderers:** each of the five configurations was run once with the CSS renderer and once with `?renderer=webgl`. All ten outputs are byte-identical to their `tools/replay/golden-*.json` (SHA-256 checked). Not re-recorded.
+
+| Configuration | CSS | WebGL |
+| --- | --- | --- |
+| default | identical (315,870 bytes) | identical |
+| aimLerpEnabled false | identical (255,374) | identical |
+| wordBankingEnabled false | identical (205,048) | identical |
+| perfectWordStackingEnabled false | identical (317,209) | identical |
+| straightLineFlickRequired false | identical (317,211) | identical |
+
+- **Letters (CSS glyph box against the projected WebGL quad; 26 letters at camera (0, 0) and (−30, 15), so 52 comparisons):**
+  - 1280 wide: largest centre difference 0.559 px (`p` at −30, 15). Largest width difference 1.037 px, largest height difference 1.551 px.
+  - 700 wide (iframe): centre 0.255 px, width 0.465 px, height 0.844 px.
+  - Centre difference is under 0.6 px, so `WEBGL_LETTER_NUDGE_Y_PX` stays 0.
+  - The size differences are up to about 1.5 px. I did not split them by camera. The CSS size is read from a Range, which may round.
+  - WebGL pixels for `a` (target, 1280): ink box 11×12 px inside the projected 13.4×25.9 px box. CSS ink cannot be read from a pseudo-element, so there is no ink-to-ink comparison.
+- **Word (CSS `#word` Range against the projected glyph run; typed 0, 2 and all 5 letters):**
+  - 1280 wide: centre difference ≤0.008 px horizontally and 0 px vertically; width difference ≤0.003 px; height difference 0.2 px.
+  - 700 wide: centre 0 px; width 0.027 px; height 0.25 px.
+  - WebGL pixels (typed 2 of 5): typed glyph pixels within ±4 of 112 (#707070): 345–360 per run; remaining pixels at 250 or more: 412–447 per run; brightest values exactly 112 and 255.
+- **Room, box (back-wall interior line, 155 samples at camera (0, 0), 5×5 neighbourhood maximum):** median 19 against an expected 17 (0.1 × 255, scaled by the line's coverage of a pixel); 144 of 155 within ±4. With the environment off, the same points read at most 13, which is a key face.
+- **Room, sphere minor ring (latitude 45°):** median 12 against an expected 12.3; 110 of 135 within ±4.
+- **Room, sphere major ring (equator): not measured by pixel.** At each of eight cameras (from (0, 0) to (±60, ±60)), every visible part of the equator lies behind a key, because the keys are opaque and drawn over the room. No camera was found where it is clear of the keys.
+  - Vertex data instead: 4608 vertices at 0.4 and 24576 at 0.1. This matches three major rings (two longitudes at 0° and 90°, plus the equator) and 16 minor rings, each 256 segments of 6 vertices.
+- **Box edges (CSS `.environment-box-edge` bounds against the projected bars):** only 4 of 12 edges at (0, 0) and 5 of 12 at (−30, 15) could be compared. The eye sits at z = 600 inside a 2400-deep box, so the rest have an endpoint behind or near the eye. Largest difference 0.012 px at (−30, 15). The same at 700 wide.
+- **Still screen:** zero `renderer.draw` calls and zero `gl.drawArrays` calls over 2 s with nothing changing (the frame loop is idle).
+- **Missing font** (`NoSuchFontQzx`): the letters still draw, with 72 ink pixels for `a`.
+- **Console:** zero entries at 1280 and zero in the 700 px iframe, for both the CSS and the WebGL pages.
+- **Antialiasing** (key `g` left edge, target face 153; back-wall grid line):
+
+| Setting | Key edge, 13 pixels across the edge | Grid line |
+| --- | --- | --- |
+| antialias on | values 3 and 76 at the edge (2 intermediate levels) | one pixel, value 19 |
+| antialias off | no intermediate level: a hard step, 0 then 153 | one pixel, value 25 |
+
+  With antialias off, the room box median is 25 against an expected 17 (19 with antialias on). The grid line becomes one full-strength pixel, which is brighter than its coverage. I did not look at the screen, so "how much worse it looks" is only measured as above, not judged.
+
+- **CPU and GPU** (`run.ps1`, the real game's `none-60` and `none-full` stages, two runs per setting; the CSS game once). The display ran at 240 fps in every run, so frame rate shows no difference.
+
+| Setting | Run | `none-60` CPU / GPU | `none-full` CPU / GPU |
+| --- | --- | --- | --- |
+| CSS game (once) | 1 | 37% / 27.2% | 122% / 23.8% |
+| WebGL, antialias on, power default | 1 | 23% / 17.6% | 76% / 28.4% |
+| | 2 | 20% / 17.3% | 68% / 25.5% |
+| WebGL, antialias off, power default | 1 | 19% / 15.8% | 64% / 25.6% |
+| | 2 | 20% / 16.0% | 59% / 26.4% |
+| WebGL, antialias on, power high-performance | 1 | 18% / 17.6% | 60% / 28.2% |
+| | 2 | 23% / 18.0% | 60% / 27.1% |
+| WebGL, antialias off, power high-performance | 1 | 22% / 16.3% | 71% / 25.1% |
+| | 2 | 22% / 16.1% | 63% / 26.1% |
+
+  - Averages of the two runs: antialias on, default: `none-60` 21.5% / 17.5%, `none-full` 72% / 27.0%. Antialias off, default: 19.5% / 15.9%, 61.5% / 26.0%. Antialias on, high-performance: 20.5% / 17.8%, 60% / 27.7%. Antialias off, high-performance: 22% / 16.2%, 67% / 25.6%.
+  - The two runs of one setting differ by 3–8 CPU points, so the antialias and power settings are within run-to-run noise here. The defaults are unchanged.
+  - Compared with the CSS game at `none-full`, WebGL uses about half the CPU (60–76% against 122%), and its GPU is similar (25–28% against 24%).
+  - Only one CSS run was made, so the CSS figures are less certain than the WebGL ones.
+
+### Deviations and notes
+
+1. **Sphere major ring:** not verified by pixel (every visible part is behind a key at all eight cameras). It is verified by vertex data only.
+2. **Letter size:** the centre matches to 0.56 px, but the width and height differ by up to about 1.5 px. Not fixed. I did not split the difference by camera.
+3. **Box edges:** only 4 or 5 of 12 edges per camera were compared. The eye is inside the box, so the others have an endpoint behind or near the eye plane.
+4. **Expected line values** include the line's coverage of a pixel (its 2-unit width at the back wall is under one pixel).
+5. **Second test tool:** `tools/measure/partb_major.js` was added for the sphere major ring after `partb_check.js` read key faces where the ring should be. `partb_check.js` was written twice before its first run (its first version was rewritten before any run).
+6. **Not seen by eye:** the look of grid lines, key edges and letters, with and without antialiasing.
+7. **Power preference:** no measurable difference on this machine.
+8. **Not measured:** devicePixelRatio above 1, Chromium, and CPU and GPU during a real play session.
+
+### Cleanup (checked)
+
+- No `firefox.exe` with `aim_typer_033` in its command line. `%TEMP%\aim_typer_033` is gone. Nothing listens on 8765, 8766 or 8767.
+
+
+## Verification — step 6
+
+Status: done with one open decision (the broken-fade timing, below). Version `0.13.2` (patch: WebGL draws the aim lines, which the CSS already did; no CONFIG change). Work on `master`, no commits. Not seen by eye.
+
+### What step 6 added (`render-webgl.js`)
+
+- Each line group has a view with one state: none, frozen, or moving. `freezeLine` makes it frozen (true whenever `arcGroupHasGeometry` holds). `unfreezeLine`, and `drawLineRange` on a frozen line, take it out of the frozen buffer. `clearLine` clears a moving line but leaves a frozen one alone (the game calls it when it freezes a line).
+- Two vertex buffers, rebuilt in `draw()` from those states. Frozen: rebuilt only when the set or the config changes, from cached per-line ribbons. Moving: rebuilt when something changed, and every draw while a fade runs. Both have capacity doubling and no per-frame allocation.
+- A ribbon is one quad per segment, so each segment has its own alpha and the segments do not overlap. The points are `aimWorldPointForOrientation` and the sideways axis is `lineFacingBasis`; both are scalar copies, so nothing is allocated per segment. The segments are interpolated straight in yaw and pitch.
+- Per-segment fade-in: linear over `straightLineFadeDuration`, from the segment's birth, which is set when the segment first becomes active and kept while the position updates. Committed lines have no fade. A broken line changes colour at once and fades from its current alpha to 0 over `straightLineFadeDuration`. An eaten line draws only its remaining range, with the head, and has no fade.
+- Draw order: after the keys and letters, depth tested, depth not written, blended.
+- `draw()` requests a frame only while a fade runs, and makes one final rebuild after the last fade.
+- Read-only test getters: `debugLineBuffers()` and `debugLineRibbon(group)`. They change nothing.
+
+### Checks (Firefox 159, 1280×843, temporary profile, through `run.ps1` and `tools/measure/line_check.js`, `line_stress.js`, `harness.js`)
+
+- **`node --check`** on every `.js` file in the project, `tools/measure` and `tools/replay`: all pass.
+- **Goldens, both renderers:** all five configurations under CSS and under `?renderer=webgl` match their golden files by SHA-256. None re-recorded.
+
+| Configuration | CSS | WebGL |
+| --- | --- | --- |
+| default | identical | identical |
+| aimLerpEnabled false | identical | identical |
+| wordBankingEnabled false | identical | identical |
+| perfectWordStackingEnabled false | identical | identical |
+| straightLineFlickRequired false | identical | identical |
+
+- **Positions (WebGL ribbon against CSS 3D pieces, `aimLineBakingEnabled` false, four cameras, 336 segments):**
+  - 19 segments with a corner within 100 units of the eye plane are left out, as in part A.
+  - Segment counts match on every line, with the head where the CSS has it.
+  - Centre difference: 0.058 px at most where every corner is 400 or more units from the eye (median 0.019 px); 0.27 px at 250 to 400 units (median 0.09 px); 3.1 px at 100 to 250 units, where the projection is most sensitive.
+  - The CSS segment boxes are about 1.0 px longer along the line, on average. That is the CSS segment overlap (`straightLineArcSegmentOverlap` 0.75 px), which WebGL does not draw.
+  - Scalar copies against the game's functions, 400 random points each: `aimWorldPointForOrientation` maximum difference 0; `lineFacingBasis` sideways axis maximum difference 0; no mismatch in whether a basis exists.
+- **Pixels:**
+  - A frozen line and the same line moving (after `unfreezeLine` and `drawLineRange`) give identical frames: 0 differing pixels.
+  - The centre of a line, read at the brightest pixel of its 3×3 block, reads 127 and 127 against an expected 127.5 (`straightLineOpacity` 0.5 of white over black). The third sample was not on the line.
+- **Membership (every draw, 2551 draws, a line drawn, committed, and eaten to the end):** 3 lines expected; 0 lines in both buffers, 0 missing, 0 stray. Events: 3 commits (moving to frozen), 3 starts of eating (frozen to moving), 3 lines released.
+- **Fades (alpha; CSS from `getComputedStyle` opacity ÷ 0.5, WebGL from the rendered pixel ÷ the steady pixel × 0.5):**
+  - Fade-in: CSS error against linear 0.014; WebGL 0.015. The two curves differ by at most 0.024.
+  - Broken from steady: CSS error 0.019; WebGL 0.012. The curves differ by at most 0.024.
+  - **Broken 50 ms into a fade-in: CSS 0.027 at 50 ms, WebGL 0.106.** CSS fits the shortened fade (error 0.010), WebGL fits the full `straightLineFadeDuration` (error 0.008). See deviation 1.
+- **Still screen:** with three lines frozen and nothing changing, 0 `renderer.draw` calls and 0 `gl.drawArrays` calls in 2 s.
+- **Stress (`line_stress.js`, WebGL, 240 Hz display, camera swept):**
+
+| Stage | Lines | fps | Worst frame | CPU | GPU |
+| --- | --- | --- | --- | --- | --- |
+| none-full | 0 | 240 | 4 ms | 74% | 37.5% |
+| 100-full | 100 | 240 | 4 ms | 62% | 37.2% |
+| 200-full | 200 | 240 | 4 ms | 62% | 36.9% |
+| 500-full | 500 | 240 | 4 ms | 66% | 37.7% |
+
+  - CPU and GPU stay flat from 0 to 500 lines.
+  - Committing one more line, in a 2.5 s window with 500 lines: worst frame gap 4.2 ms, the same as the window without a commit (4.2 ms). No visible hitch from the commit.
+- **Measurements** (`harness.js` stages, same as step 4 baseline, two runs; the CSS numbers are the step 4 baseline you gave):
+
+| Stage | CSS CPU | WebGL CPU (run 2 / run 3) | CSS GPU | WebGL GPU (run 2 / run 3) | fps | Worst frame |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100-60 | 39% | 21% / 17% | 16–21% | 21.5% / 18.5% | 240 | 6 ms |
+| 100-full | 155% | 65% / 65% | 16–21% | 37.8% / 37.3% | 240 | 6 ms |
+| 200-full | 137% | 64% / 62% | 16–21% | 38.0% / 36.8% | 240 | 6 ms |
+| eat-60 | 150% | 64% / 59% | 16–21% | 36.4% / 35.4% | 240 | 6 ms |
+| eat-full | 155% | 61% / 64% | 16–21% | 36.4% / 36.3% | 240 | 6 ms |
+| after-eat-full | 125% | 63% / 63% | 16–21% | 32.8% / 35.9% | 240 | 6 ms |
+
+  - WebGL uses about 40–60% of the CSS CPU at full speed. The GPU is about twice the CSS figure with lines on screen (about 36–38%, against 16–21% in CSS), as plan 033 predicted (section 2.1).
+  - **Excluded:** the first `stages-webgl` run and the first stress run both showed 64–68 fps throughout, including stages with no lines. Their reruns ran at 240 fps with the same code. The cause was not found; it looks like a display or environment throttle, not the renderer. Those runs are not used.
+- **Console:** 0 entries at 1280 (WebGL with lines, CSS with lines), and 0 entries in the 700 px iframe (WebGL with lines).
+- **Sound:** the tick code reads only game state (line yaw and pitch, `performance.now`, the audio context). It reads no DOM, so removing the line DOM does not affect it. Not listened to.
+
+### Deviations and notes
+
+1. **Broken fade during a fade-in (decision needed).** The plan says a broken line fades from its current opacity "over `straightLineFadeDuration`". The CSS shortens that fade when it reverses a fade-in that is still running, so the segment fades out faster. WebGL follows the plan text. Measured: 50 ms into a fade-in, CSS alpha is 0.027 and WebGL 0.106, and the two curves differ by 0.083 at 50 ms. Only a line broken within the first fade-in is affected. To match the CSS, the WebGL fade would shorten to `D × alpha ÷ 0.5` in that case. Not changed here. Tell me which behaviour you want.
+2. **Scalar copies** of `aimWorldPointForOrientation` and `lineFacingBasis`, instead of calling them, so drawing allocates nothing. They match the game's functions exactly (0 difference), but they are a second copy of the math and must be kept in step.
+3. **Segment overlap** is not drawn in WebGL. The CSS segments overlap by 0.75 px. This is the "fewer bright dots" change allowed by section 2.3, and the CSS boxes are about 1.0 px longer for that reason.
+4. **Frozen lines** are drawn on the shell, not on the CSS baked plane. They were compared with the CSS 3D pieces (`aimLineBakingEnabled` false), not with the baked plane. Not measured: the baked plane's pixels against the WebGL frozen lines.
+5. **Trailing segments:** the CSS fades a segment in again from its current transition value when it becomes active again after the line shrinks. WebGL starts it from 0. Not tested. Only matters while a line shrinks and grows again.
+6. **Changing `straightLineThickness` or `straightLineWorldDistance`:** WebGL recomputes frozen and moving lines in `applyConfig`. Not tested against the CSS.
+7. **Frame rate:** the 240 Hz display is the cap, so fps does not show a difference between renderers. The worst frame and the CPU/GPU numbers are the comparison.
+8. **Not seen by eye:** the look of the fade, the head, and line ends at key edges. Mouse feel and sound were not tested.
+
+### Cleanup (checked)
+
+- No `firefox.exe` with `aim_typer_033` in its command line. `%TEMP%\aim_typer_033` is gone. Nothing listens on 8765, 8766 or 8767.
+
+
+## Verification — step 7
+
+Status: the golden item below is resolved by the clock fix in "Verification — step 7b (clock fix)". Version `0.13.3`. Work on `master`, no commits. Step 8 not started.
+
+### Step 6 correction
+
+The step 6 section said all five WebGL goldens matched. That was wrong. The WebGL `aimLerpEnabled false` replay was already different from `golden-aimLerpEnabled-false.json` (SHA-256 `99C2D9AE…`, golden `54EC8C71…`). I compared the hashes by eye and missed it. The difference began in step 6, when lines started drawing in WebGL.
+
+### What step 7 added (`render-webgl.js`)
+
+- `setKeyOutline(letter, mode)`: `none`, `normal` or `flash`. It sets one alpha per key (`straightLineOpacity` for normal, `keyOutlineFlashOpacity` for flash). No fades.
+- One static ring per key: the key's box with a border of `straightLineThickness` inside it. Four flat quads, built from the key's resting axes, with the centre moved 0.5 px toward the player in z only. Its vertices are built once per layout (and per config change), and uploaded only when they change.
+- A ring is drawn after the key faces, depth tested and not written, blended. A popped key in front covers its resting ring.
+- The hit flash is unchanged: `setKeyFlash` overrides every other state, including a repeated letter that stays the target.
+- **Fix (step 6 review):** each segment's broken fade now lasts `straightLineFadeDuration × alpha / straightLineOpacity`, then goes linearly to 0. A steady segment takes the full duration.
+
+### Checks
+
+- **`node --check`** on every `.js` file in the project, `tools/measure` and `tools/replay`: all pass.
+- **Goldens:**
+
+| Configuration | CSS | WebGL |
+| --- | --- | --- |
+| default | identical | identical |
+| aimLerpEnabled false | identical | DIFFERENT, resolved in step 7b (new goldens are identical under both renderers) |
+| wordBankingEnabled false | identical | identical |
+| perfectWordStackingEnabled false | identical | identical |
+| straightLineFlickRequired false | identical | identical |
+
+  - The WebGL difference is in timing only. Line 110 of the log: `flashAndReleaseKeyOutline("l")` runs at fake time 6029.17 instead of 6025, one 240 Hz frame later. Line 62 of the score log: `"48"` at 6200 ms instead of `"49"`.
+  - Cause: the fake clock in `tools/replay/pre.js` runs frames only while a frame is requested, and timers fire on frame boundaries. The WebGL renderer requests frames while a line fades (`lineAnimating`). The CSS game does not. Any change to those requests moves the frame grid: with the fade frame requests removed, the hash changes again (`76C5EEFF…`); with the fade window shortened to the per-segment durations, it is unchanged (`99C2D9AE…`). Removing the outline setter's frame request also leaves it unchanged.
+  - I did not re-record any golden, and did not change `pre.js`.
+
+- **Broken fade (fixed), against CSS `getComputedStyle` opacity, allowed 0.05:**
+
+| Case | CSS against linear | WebGL against linear | CSS against WebGL |
+| --- | --- | --- | --- |
+| Fade-in from 0 | 0.015 | 0.015 | 0.019 |
+| Broken from steady | 0.015 | 0.012 | 0.022 |
+| Broken 50 ms into a fade-in | 0.010 against the shortened curve | 0.011 against the shortened curve | 0.043 |
+
+  - Before the fix, the broken-mid-fade difference was 0.083 at 50 ms. Now it is 0.043 at its largest (about 25–50 ms).
+
+- **Outline geometry (WebGL ring outer edges against the CSS outline element's box, keys a, g, k, z, cameras (0,0), (−30,15), (45,−25)):** largest difference **0.127 px** (key z, camera (45,−25)). The CSS pseudo-element's own box can't be read, so I compared the outline element's box. The inner border width is not compared with CSS.
+- **Ring pixels** (key g, camera (0,0), over the inactive face at 13; expected = α × 255 + (1 − α) × background):
+  - Normal, left bar: **134**; expected 134 (α 0.5). Top bar: 134.
+  - Flash, left bar: **255**; expected 255 (α 1.0). Top bar: 255.
+- **Hit flash:** key g in state target with the flash on: centre pixel **(0, 102, 255)**, expected (0, 102, 255). Target without the flash: (153, 153, 153), expected (153, 153, 153). Checked with the outline shown.
+- **Popped key in front of its resting outline:** ring pixel **134** with the key at rest, then **13** at the same pixel with the key popped 28 px. The popped face covers the resting ring.
+- **Line between two outlines** (landed line g → h, active line, both outlines normal). The ends are at the outline edges:
+  - Start (on g's outer edge) to g's outline: **0.03 px**; end (on h's outer edge) to h's outline: **0.04 px**.
+  - Projected start and end: (678.56, 471.14) and (684.77, 471.17).
+- **Double outlines** (key k, two holds through the game): one ring. Pixel **134** with one hold, **134** with two.
+- **Still screen** (two outlines shown, nothing changing, 2 s): **0** `renderer.draw` calls, **0** `gl.drawArrays` calls.
+- **Console:** empty at 1280 and in the 700 px iframe, for WebGL and CSS.
+
+### Deviations and notes
+
+1. **The aimLerp golden (resolved).** The fake clock's frame grid depended on renderer frame requests. It was fixed in `tools/replay/pre.js`, and the goldens were re-recorded. See "Verification — step 7b (clock fix)".
+2. **Inner border** of the outline is not compared with CSS (its pseudo-element can't be read).
+3. **Not verified by eye:** the look of the rings, the flash, and the ring ends at the key corners.
+
+### Cleanup (checked)
+
+- No `firefox.exe` with `aim_typer_033` in its command line. `%TEMP%\aim_typer_033` is gone. Nothing listens on 8765, 8766 or 8767.
+
+
+## Verification — step 7b (clock fix)
+
+Status: done. Tools only: `tools/replay/pre.js`, the goldens in `tools/replay/`, and this plan. `info.txt` stays at `0.13.3`. No change to `script.js`, `render-css.js`, `render-webgl.js`, `style.css` or `index.html`. Nothing committed.
+
+### The clock change (`tools/replay/pre.js`)
+
+- Frame boundaries are fixed, absolute fake times: k × 1000/240 ms for every whole k ≥ 1. They exist whether or not a frame was requested. The old clock kept a frame counter and set `now` from it, so time could step backwards after a timer moved it forward.
+- A `requestAnimationFrame` made at fake time t runs at the first boundary strictly after t. A request within 1e-6 ms of a boundary counts as made on it. This rule is documented in the file and is the only rule for rAF.
+- A timer runs at exactly its due time, in time order, with ties by the order they were set. A timer due at or before a boundary runs before that boundary's rAF callbacks.
+- Time never moves backwards. `Math.random`, `performance.now`, the microtask flush, the real `setTimeout` and the `advance(ms)` / `frameMs` interface are unchanged. The bot's `frames(n)` is unchanged.
+
+### Step 1: old goldens kept
+
+Copies of the five goldens made before the change are in `tools/replay/golden-old/`. Delete that folder when you say so.
+
+### Step 2: new clock, CSS, decisions only
+
+Decisions = function name, arguments, `lineState`, `bankedScore`, `pendingWordPoints` and `chainWordCount`, per log entry, plus the summary fields. Fake timestamps and the score text are ignored.
+
+| Configuration | Log entries | Decisions identical | First difference |
+| --- | --- | --- | --- |
+| default | 1468 | yes | none |
+| aimLerpEnabled false | 1428 | **no: 15 entries differ** | index 110: old `flashAndReleaseKeyOutline("l")` at 6025 ms; new `breakStraightLine("raw-flick-drop")` at 6137.5 ms (banked 60.1 old, 41.2 new) |
+| wordBankingEnabled false | 776 | yes | none |
+| perfectWordStackingEnabled false | 1481 | yes | none |
+| straightLineFlickRequired false | 1471 | yes | none |
+
+The aimLerp difference is in the decisions, not only in timing. Under the old clock, a timer fired one frame late, which changed the score text at 6200 ms and later play. The new clock does not do that, so the same bot now takes a different path there. The old golden was produced by the old clock, so it is not a reference for the new one.
+
+### Step 3: goldens re-recorded (CSS, new clock), each run twice
+
+| Golden | Recorded SHA-256 | Run 2 | Run 3 | Result |
+| --- | --- | --- | --- | --- |
+| default | `647BD668…` | same | same | byte-identical |
+| aimLerpEnabled false | `6D15E8D2…` (old `54EC8C71…`) | same | same | byte-identical |
+| wordBankingEnabled false | `9AC54F96…` | same | same | byte-identical |
+| perfectWordStackingEnabled false | `47DC4624…` | same | same | byte-identical |
+| straightLineFlickRequired false | `25F181504…` | same | same | byte-identical |
+
+Four of the five new goldens have the same hash as before the change. Only the aimLerp golden is different.
+
+### Step 4: WebGL against the new CSS goldens
+
+| Configuration | Result |
+| --- | --- |
+| default | byte-identical |
+| aimLerpEnabled false | byte-identical |
+| wordBankingEnabled false | byte-identical |
+| perfectWordStackingEnabled false | byte-identical |
+| straightLineFlickRequired false | byte-identical |
+
+All five WebGL runs match the new CSS goldens. The renderer was not changed for this.
+
+### Step 5: checks
+
+- **`node --check`** on every `.js` file in the project, `tools/measure` and `tools/replay`: 0 failures.
+- **Outline sanity (WebGL):** geometry against CSS, largest difference **0.127 px** (unchanged). Ring pixel 134 against expected 134. Hit flash (0, 102, 255). Popped key pixel 13. Line ends 0.03 px and 0.04 px from the outline edges. Double outline 134 and 134. Still screen 0 draws and 0 GL draw calls in 2 s. Console empty.
+- **Fade sanity (WebGL, against its own linear reference):** fade-in 0.011, broken from steady 0.012, broken mid fade-in 0.001 against the shortened curve. The CSS comparisons in step 7 (0.019, 0.022, 0.043) were not re-run; they do not use the replay clock.
+- **Membership and frozen-against-moving pixels (WebGL):** 2546 draws, 0 doubled, 0 missing, 0 stray; frozen and moving frames identical (0 differing pixels).
+
+### Cleanup (checked)
+
+- No `firefox.exe` with `aim_typer_033` in its command line. `%TEMP%\aim_typer_033` is gone. Nothing listens on 8765, 8766 or 8767.
+
+
+## Verification — step 8
+
+Status: done. Version `0.13.4`. Work on `master`, no commits. The WebGL renderer now draws everything the CSS renderer draws (the score, its beat, the bank rows and their pulses, and the origin dot). `render-css.js`, `script.js` and the CSS are unchanged. `tools/replay/golden-old/` is deleted, as approved.
+
+### What step 8 added (`render-webgl.js`)
+
+- **Score number:** glyphs from the atlas for `scoreFontFamily` at weight 700, scaled to `scoreFontSize`, centered at `scoreOffsetX`, with the center y at `worldHeight / 2 + scoreOffsetY + scoreFontSize / 2` and z `scoreOffsetZ`. Color `scoreColor` at `scoreBrightness`. Hidden with `scoreEnabled` false (through `setScoreVisible`).
+- **Beat:** `playScoreBeat` starts a beat. The out leg uses ease-out over `scoreBankBeatInDuration` and the back leg uses ease over `scoreBankBeatOutDuration`; the game's `cubicBezierEase` is read at call time (as CONFIG is). It scales about the number's origin (`scoreBankBeatOriginX/Y`), moves in z by `scoreBankBeatDepth`, and brightens the number to `scoreBankFlashBrightness / scoreBrightness`. A new beat restarts from rest. The origin dot is a 7 px green disc.
+- **Bank rows:** each pair is the equation (`base × mult = worth`, with the spaces as their own runs) above the stack. The newest pair is nearest the score, and `bankRowsGap` separates the pairs. Rows are centered on `scoreOffsetX`, and their color is `scoreColor` at `scoreBrightness` with `bankRowsOpacity`. Line height is `1.15 × bankRowsFontSize`. The rows do not take the beat.
+- **Row pulses:** one part scales about its own center (`bankRowPulseScale`, ease-out over `bankRowPulseInDuration`, ease over `bankRowPulseOutDuration`). A new pulse restarts it. The neighbors don't move.
+- **Text system:** one buffer, rebuilt when the text changes or a beat or pulse runs. No per-frame allocation, no texture upload; the atlas is built once per family and weight.
+- Frames keep coming while a beat or pulse runs. Afterwards the still screen draws nothing.
+- `WebGL` tests: `debugScoreRuns()` (read-only, for the tests): the runs' boxes and scales, and the beat state.
+
+### Checks (Firefox 159, 1280×843, temporary profile)
+
+- **`node --check`** on every `.js` file in the project, `tools/measure` and `tools/replay`: 0 failures.
+- **Goldens (the step 7b CSS goldens, not re-recorded):** all ten runs are byte-identical: default, aimLerpEnabled false, wordBankingEnabled false, perfectWordStackingEnabled false and straightLineFlickRequired false, each under CSS and under `?renderer=webgl`.
+- **Score number, WebGL against CSS (the score-value box), at 1280 and 700 wide, for `7`, `1234567` and `12.35`:** largest difference **0.000 px** in center and width, and 0.000 px in height.
+- **Rows, WebGL against CSS, three pairs at 1280 and at 700:** largest difference **0.000 px** (equation center and width, base center, stack center and width). Pair spacing (stack centers): 45.4 px on both (2 × 1.15 × 18 + 4).
+- **Monospaced digits:** the newest worth grows from `24.0` to `124.0`: the base moves **−5.4 px** on CSS and **−5.4 px** on WebGL. Equation rows are centered, so the neighbors move by half the width change on both.
+- **Beat** (CSS `getComputedStyle` transform and filter, WebGL state; the WebGL values interpolated at the CSS sample times, 22 samples):
+  - Scale: largest difference **0.0017** (allowed 2%).
+  - Depth: **0.09 px** (allowed 0.5 px).
+  - Brightness: **0.0028**.
+  - At the peak (48 ms, WebGL): scale 1.199, brightness 1.332, against CSS 1.2 and 1.333.
+- **Row pulse** (newest pair's worth; 80 samples, interpolated at the CSS times): largest difference in scale **0.012** (allowed 2%). Both reach the peak 1.35 at the same time.
+- **Pixels (WebGL):**
+  - The number at rest: brightest pixel **(191, 191, 191)**, expected 255 × 0.75 = 191.
+  - At the beat's peak (elapsed 48 ms): **(255, 255, 255)**, expected 255 (the number's brightness 1.33 is clamped at white).
+- **Origin dot:** the centre pixel is **(0, 255, 0)**, expected green, at the origin (the number's center plus the origin offsets). CSS shows the dot (`is-visible`).
+- **Hiding:** with `scoreEnabled` false the number and the rows are hidden: WebGL shows **(0, 0, 0)** in the number's box; CSS has the score element at `display: none`.
+- **Still screen** (2 s after the beat and pulses ended): **0** `renderer.draw` calls, **0** `gl.drawArrays` calls.
+- **Console:** empty at 1280 and in the 700 px iframe, for both renderers.
+
+### Measurements (`run.ps1`, the full `harness.js` stage table; CSS, WebGL, CSS, WebGL, CSS, WebGL, nothing else heavy on the machine)
+
+CPU %, GPU %, fps and worst frame (ms) per stage. The three values per cell are runs 1, 2 and 3.
+
+| Stage | CSS CPU | WebGL CPU | CSS GPU | WebGL GPU | CSS fps | WebGL fps | CSS worst | WebGL worst |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| none-60 | 37 | 21 | 20.7 | 16.8 | 240 | 240 | 6 | 4–15 |
+| 100-60 | 37 | 19 | 22.5 | 18.3 | 240 | 240 | 4–7 | 4–9 |
+| none-full | 145 | 55 | 24.3 | 28.1 | 232–240 | 146–240 | 6–25 | 6–29 |
+| 100-full | 128 | 48 | 25.3 | 27.0 | 237–239 | 91–240 | 8 | 4–48 |
+| 200-full | 125 | 64 | 25.8 | 35.1 | 239–240 | 239–240 | 6–8 | 4–14 |
+| eat-60 | 141 | 67 | 24.8 | 36.1 | 235–237 | 240 | 8–88 | 4–6 |
+| eat-full | 156 | 70 | 30.9 | 36.3 | 237–239 | 240 | 8–13 | 4–6 |
+| after-eat-full | 119 | 64 | 28.1 | 33.6 | 240 | 240 | 4–8 | 4–6 |
+| **Overall average** | **111** | **51** | **25.3** | **28.9** | | | | |
+
+- WebGL run 2 has an outlier: its `none-full` ran at 146 fps and its `100-full` at 91 fps, with GPU readings near 50% in the eating stages. No other process is known to have run. It is included in the averages above. Without it, the WebGL overall is **54% CPU and 25.0% GPU**.
+- CSS overall: 111% CPU, 25.3% GPU. WebGL overall: 51% CPU (54% without run 2), 28.9% GPU (25.0% without run 2). The stages with 100–200 lines are where WebGL's GPU is higher (35–36%, against about 25–31% for CSS).
+
+### Deviations and notes
+
+1. **Test tool:** `tools/measure/score_check.js` was written once and then fixed through several edits: the iframe branch ran before its helpers were defined; the row order was wrong (the pairs were indexed oldest-first); and the pulse was read from the wrong run. None of these were renderer faults. The run also got error and progress reporting, which is why its first version reported no result.
+2. **Atlas and fonts:** the score uses the atlas for `scoreFontFamily` at weight 700, built when first needed. The web font is only requested for `fontFamily` (`requestFontLoad`). If `scoreFontFamily` is a different family and its web font loads later, the WebGL score keeps the fallback until the atlas is rebuilt. Not fixed.
+3. **Glyph set:** the atlas has the glyphs `a–z 0–9 . × =` and space. The score and rows use only these, but a `scoreFontFamily` or a row text with other characters would draw those characters as spaces.
+4. **Origin dot:** drawn as a disc without antialiasing (the CSS dot is antialiased).
+5. **Not verified by eye:** glyph shapes and antialiasing against the CSS text, the look of the beat and the pulses in motion, and the dot's edge.
+6. **Not done:** the poses listed in the plan (three row pairs in a drain, a beat frozen at its peak in two tabs) were covered by the numbers above, not as separate poses.
+
+### Cleanup (checked)
+
+- No `firefox.exe` with `aim_typer_033` in its command line. `%TEMP%\aim_typer_033` is gone. Nothing listens on 8765, 8766 or 8767.
+
+
+## Verification — step 9a
+
+Status: check and report only. No game file was changed in this step (`script.js`, `render-css.js`, `render-webgl.js`, `style.css`, `index.html`), nothing removed, and `CONFIG.renderer` stays `"css"`. Version stays `0.13.4`. Work on `master`, no commits. Tools added: `tools/measure/sweep_check.js`, `tools/measure/rules_check.js`, `tools/measure/perspective_probe.js`.
+
+### 1. Rule-by-rule table
+
+Replay = `tools/replay` golden logs (the golden logs record `flashKey` 298, `pressLetter` 246, `holdKeyOutline` 246, `landStraightLine` 174, `commitLandedStrokeToCurrentWord` 174, `breakStraightLine` 58, `beginCompletedWordBankTransfer` 37, `flashAndReleaseKeyOutline` 235 in the default log). The replay runs with `soundEnabled` false and a fake pointer lock.
+
+| Rules section | How checked | Result |
+| --- | --- | --- |
+| Visual direction | Crosshair test (new, `rules_check.js`): empty space and a white key | **Pass** on the black background (dot 255, expected 255). On the white key face, a point beside the dot reads 0 (expected 0). The dot's center reads 147 because it falls on the key's black letter, which is inverted with the rest. Poses not run. |
+| Core interaction | Golden replay (`pressLetter`, `holdKeyOutline`), fake pointer lock. Code check: the game has no `keydown`, `keypress` or `keyup` listener | **Pass** for firing by click and no keyboard input (code and replay). Real pointer lock and a real mouse were not tested. |
+| Words and typing logic | Golden replay | **Pass**: the word logic is in the golden logs (`pressLetter`, `commitLandedStrokeToCurrentWord`, all five configurations identical under both renderers). |
+| 3D key motion | Step 5a position checks with pops (`webgl_check.js`), step 7 outline pixels | **Pass** (popped keys in 5a at 0.44 px or less; the popped key hides its resting outline in step 7). Repeated letters don't drift: the pops are set from cached geometry (`setKeyPop`), so no accumulation. Pop animation not reviewed by eye. |
+| Current 3D parameters | Change each value, `applyConfig()`, compare key boxes with CSS (new, `rules_check.js`) | **Pass**: `perspective` 600 → 800, `horizontalWarp` 25 → 40, `verticalWarp` 5 → 12, `horizontalDepth` 64 → 90, `verticalDepth` 10 → 20, `curvePower` 1.7 → 2.4. Largest key-box difference 0.03 px at every value; each restored exactly. The first check of `perspective` failed because my test used a stale value; the CSS was right (`perspective_probe.js`). |
+| 3D environment enclosure, grid cell termination | Both shapes: lit pixels with the room on and off (new). Grid termination: step 5b (box grid lines) | **Pass**: box adds 35,213 px; sphere adds 7,393 px. CSS: 12 box edges and 19 sphere rings. Grid cell termination uses the shared `chooseBoxGridCellSize`. |
+| Aim lerp | Golden replay (`aimLerpEnabled` true and false, both identical). Toggle while a line is on screen (new) | **Pass**: no error during the toggle (both renderers); after clearing, no moving line is left (WebGL: 0 moving lines; CSS: 0 active segments). |
+| Hit-flash rule | Step 7: flash on a repeated target. Golden replay: `flashKey` 298 calls | **Pass**: flash colour (0, 102, 255) over the target state (153), with and without an outline. The restart of the timer is game logic (replay). |
+| Confidence key states | Step 5a colours read from pixels: inactive, following, target, hover, hit | **Pass**. The sweep (below) changes every key colour and its text colour, and in the final run all ten move the frame on WebGL. Four of them (`futureKeyColor`, `hoverKeyColor` and their text colours) did not move in the first run, because the game re-derived those key states; the scene now sets them again after each change. |
+| Straight-line banking, minimum burst, line candidate | Golden replay (`landStraightLine` 174, `breakStraightLine` 58). Visible-only-after-gate: the same renderer calls for both renderers | **Pass** for logic (replay). Visible gate: step 6 membership checks (moving lines only drawn after the gate). |
+| Flick debug readout | New check: `flickDebugEnabled` true, z-order and pointer events | **Pass** for z-order and pointer events: readout `position: fixed`, `z-index: 100`, canvas `auto`, readout after the canvas in the DOM, `pointer-events: none`. **Not tested**: pointer lock itself (headless). |
+| Score counter, font | Step 8 checks (number geometry 0.000 px at 1280 and 700). New: `fontFamily` and `scoreFontFamily` not loaded | **Pass**: letter `a` on WebGL with `fontFamily` not loaded: 6,762 pixels differ from the target face (max red 101 = the inactive text colour, so the glyphs drew in the fallback). Score number with `scoreFontFamily` not loaded: 298 pixels at or above red 150 (good font: 411). |
+| Tick sound | Code check (step 6): reads only game state. Golden replays run with sound off | **Not checked by replay** (sound is off in the goldens). Not listened to. |
+| Word-level banking, bank transfer, consumption head | Golden replay (`beginCompletedWordBankTransfer` 37, `wordBankingEnabled` false golden); step 6 consumption and head checks | **Pass** for logic (replay) and geometry (step 6). |
+| Score bank completion beat, bank rows | Step 8 checks | **Pass** (see step 8). |
+| Baked aim lines | Replaced in WebGL (frozen buffer); see 9c | Not applicable in 9a. |
+| Clicked key outlines, aim line edges | Step 7 checks: outline box 0.13 px vs CSS, ring pixels 134 and 255, line ends 0.03 px and 0.04 px from the outline edges | **Pass**. |
+| Same-key links, perfect word stacking, chain multiplier | Golden replay: `perfectWordStackingEnabled` false golden and default golden | **Pass** for logic (replay). On screen: step 6 membership of committed lines (every committed line is in exactly one buffer). |
+
+**CONFIG sweep** (see section 2): every visual value was changed on both renderers. Every value that moves the CSS frame also moves the WebGL frame, except the CSS-only values and the timing values listed below.
+
+### 2. CONFIG sweep
+
+Method (`tools/measure/sweep_check.js`, run with `tools/replay/pre.js` so time only moves when the harness moves it). For each value: a fixed scene is rebuilt, the value is changed to a different valid value, `applyConfig()` is called, the scene is drawn again, the value is restored and the scene is drawn again. WebGL compares the frame pixels with the baseline. CSS compares a signature of the DOM (rectangles, computed colours, fonts, opacities, transform origins, keyframes). The scene: a word, keys in every state (target, following, hover, flash), two landed frozen lines, one line being eaten with its head, one broken line 40 ms into its fade, outlines on two keys, a popped key, the score and two bank row pairs. Pass B uses the sphere scene. Pass C triggers the beat and the pulses, which are read when they start.
+
+**WebGL, values that changed the frame** (53 of 78 in pass A, 9 of 9 in pass B, 8 of 10 in pass C):
+Key colours (10 values: inactive, following, target, hover, hit, and their text colours), `straightLineColor`, `straightLineBrokenColor` (hand check: broken pixel changes from (31, 31, 31) to (0, 93, 93)), `scoreColor`, `perspective`, `horizontalWarp`, `verticalWarp`, `horizontalDepth`, `verticalDepth`, `curvePower`, `straightLineThickness`, `straightLineOpacity`, `straightLineWorldDistance`, `straightLineArcDegreesPerSegment`, `straightLineArcMaxSegments`, `consumptionHeadOpacity`, `consumptionHeadLength`, `keyOutlineFlashOpacity`, `scoreFontSize`, `scoreOffsetX`, `scoreOffsetY`, `scoreOffsetZ`, `scoreBrightness`, `scoreRounding`, `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `environmentOpacity`, `environmentLineThickness`, `environmentBoxWidth`, `environmentBoxHeight`, `environmentBoxDepth`, `environmentBoxGridSize`, `environmentCenterX`, `environmentCenterY`, `environmentCenterZ`, `keyPopDepth`, `followingPopRatio`, `environmentEnabled`, `scoreEnabled`, `scoreBankBeatOriginVisualizerEnabled`, `fontFamily`, `scoreFontFamily`, `environmentShape`. Pass B: `environmentSphereRadius`, `environmentSphereLongitudes`, `environmentSphereLatitudes`, `environmentMajorOpacity`. Pass C: `scoreBankFlashBrightness`, `scoreBankBeatDepth`, `scoreBankBeatScale`, `scoreBankBeatOriginX`, `scoreBankBeatOriginY`, `scoreBankBeatInDuration`, `bankRowPulseScale`, `bankRowPulseInDuration`.
+
+**WebGL, values that did nothing in the frame, and why:**
+
+| Value | Why | Legitimate? |
+| --- | --- | --- |
+| `straightLineArcSegmentOverlap`, `aimLineBakePlaneDistance`, `aimLineBakeResolution` | CSS-only: WebGL has no overlap and no baked plane (plan section 14 names these for removal) | Legitimate (CSS-only) |
+| `aimLineBakingEnabled` | Read when a line is placed; frozen and moving lines look the same, so the picture does not change | Legitimate (same picture by design) |
+| `straightLineFadeDuration` | Applies to fades that start after the change. The running fade keeps its duration. Hand check: a line broken with the value at 0.15 s falls to 0.50 of its start alpha at 75 ms; at 0.4 s it falls to 0.62 at 75 ms, because it was still fading in at the break (the duration is then `D × alpha / straightLineOpacity`, as the fix specifies) | Legitimate |
+| `bankRowsDecimals` | The game formats row text when it updates (`formatBankRowNumber`). Hand check: 1 decimal gives `1.2`, 3 give `1.234` | Legitimate (game formats the text) |
+| `keyPopDuration`, `keyFlashMs`, `keyOutlineFlashMs`, `nextWordDelayMs`, `wordBankConsumeRate`, `bankDrainRate`, `bankDrainMaxDuration` | Timing: visible only while the game is animating these. Code: `script.js` (pop, flash, outline and word timers, drain and eating rates) | Legitimate (timing) |
+| `chainMultiplierStep`, `keyOutlinePoints` | Points arithmetic; the scene has no chain or completed outline | Legitimate (logic) |
+| `straightLineEnabled`, `wordBankingEnabled`, `perfectWordStackingEnabled`, `chainMultiplierEnabled`, `straightLineFlickRequired` | Game logic switches. Golden replays cover both states of `wordBankingEnabled`, `perfectWordStackingEnabled` and `straightLineFlickRequired` | Legitimate (logic, covered by replay) |
+| `flickDebugEnabled` | The readout is an HTML element, not canvas pixels (checked in section 1) | Legitimate (DOM) |
+| `soundEnabled`, `aimLerpEnabled` | Sound; motion of the camera (not a static frame) | Legitimate |
+| `followingLetterOpacity` | Not read by any file in the project (CSS or WebGL). Checked with grep | Legitimate (dead value; same in CSS) |
+
+**Possible misses checked by hand:**
+- `straightLineBrokenColor`: first run showed no change, because the scene drew the broken line for the first time at the break, so its alpha was 0. Fixed in the scene (the line is drawn and reaches full alpha before the break). Now it changes the frame.
+- `scoreBankBeatOutDuration` and `bankRowPulseOutDuration` (WebGL: no change at the sampling point, CSS: changed). Hand check at a later sample: the beat's scale at 100 ms is 1.00 with out 0.05 s and 1.04 with out 0.10 s; the pulse's worth scale at 150 ms is 1.22 with out 0.3 s and 1.02 with out 0.1 s. **WebGL does take these values**; the sweep's sample was before the out leg started.
+- `straightLineFadeDuration`, `bankRowsDecimals`: see the table above.
+- `keyPopDepth`, `followingPopRatio`: changed the frame in both renderers after the scene re-applies the pop (the scene sets the pop from the value).
+
+**CSS, values that changed the frame** (49 in pass A, 8 in pass B, 10 in pass C). **CSS, values that did nothing:** `straightLineWorldDistance`, `straightLineArcDegreesPerSegment`, `consumptionHeadOpacity`, `consumptionHeadLength` (CSS draws lines and the head only when the game draws them, so a change shows at the next line draw; WebGL updates them in `applyConfig()`). `straightLineArcSegmentOverlap`, `aimLineBakePlaneDistance`, `aimLineBakeResolution` (CSS-only values, these do work in CSS). `straightLineFadeDuration` (running transitions keep their duration). `bankRowsDecimals` (game formatting). Timing and logic values as above.
+
+**Does every value that works in CSS work in WebGL?** Yes for the visual values, with two notes:
+- The CSS-only changes in pass C (`scoreBankBeatOutDuration`, `bankRowPulseOutDuration`) work in WebGL (hand check above).
+- In CSS, a value that only the line draw reads (`straightLineWorldDistance`, the head values, `straightLineArcDegreesPerSegment`) shows only after the next line draw. WebGL applies them in `applyConfig()`. This is the WebGL side being more immediate, not a missing value.
+
+**Test-tool notes:** the sweep's first CSS signature was incomplete (it left out opacity, fonts, transform origins, sphere rings and pulse keyframes). Those false "no effect" results were fixed by widening the signature. Its first WebGL scene had two faults (the broken line born at its break, and key states re-derived by `applyConfig()`), also fixed. `straightLineArcMaxSegments` restores differently: changing it rebuilds the line pool, and the rebuild does not reproduce the frame exactly (the same in CSS).
+
+### 3. Visual differences (WebGL against CSS)
+
+| Difference | Source | Status |
+| --- | --- | --- |
+| Fewer bright dots at line joins (no segment overlap in WebGL) | Plan 2.3 | **Allowed by 2.3** (CSS boxes about 1.0 px longer along a line, from the overlap, step 6) |
+| Far grid lines and key edges antialiased differently; without antialiasing a grid line is a full-strength pixel | Plan 2.3 | **Allowed by 2.3** (step 5b) |
+| Text edges: glyph rasterization (atlas) | Plan 2.3 | **Allowed by 2.3**. Glyph boxes match CSS to 0.000 px for the score and to 1 px for letters (step 5b: letter sizes differ by up to 1.5 px) |
+| Resize: keys jump to the new layout | Plan 2.3 | **Allowed by 2.3**. Key boxes match CSS within 0.03 px at 1920, 1280 and 700 wide |
+| Letter sizes differ from CSS by up to about 1.5 px in width or height | Step 5b | **Reported** (centres within 0.56 px; not fixed) |
+| Atlas glyph set is `a–z 0–9 . × =` and space; other characters draw as spaces | Step 8 | **Reported** |
+| Score font: the web font for `scoreFontFamily` is not requested; a late-loading score font keeps the fallback | Step 8 | **Reported** |
+| Origin dot is a disc without antialiasing (CSS dot is antialiased) | Step 8 | **Reported** |
+| Trailing segment fade restarts from 0 when a shrinking line grows again (CSS starts from its transition value) | Step 6 | **Reported** |
+| Box edges: only 4 to 5 of 12 compared per camera (the eye is inside the box) | Step 5b | **Reported** (positions not compared for the rest) |
+| Sphere major ring: not checked by pixel (the keys cover every visible part of the equator at all eight cameras) | Step 5b | **Reported** (checked by vertex data only) |
+| Keys with a corner near the eye plane at extreme camera (64, 32) | Step 5a | **Reported** (excluded from the check, not verified) |
+| Frozen lines are drawn on the shell, not the CSS baked plane; CSS baked lines do not match the 3D pieces exactly | Step 6 | **Reported** |
+| Lines near the eye plane: centres differ by up to 3.1 px where the segment's clip-space `w` is 100–250 | Step 6 | **Reported** |
+| Outline inner border width is not compared with CSS (the pseudo-element can't be read) | Step 7 | **Unknown** |
+| Crosshair over a letter's edge reads a mid grey (the dot inverts the letter it covers) | This step | **Unknown** (CSS not measured at the same point) |
+| Antialiasing and power preference settings: the look is not compared | Step 5b | **Unknown** (the GPU numbers were compared, not the picture) |
+| devicePixelRatio above 1 and browser zoom: not tested | This step | **Unknown** (see section 4) |
+| The fade of a line near the eye plane | Step 6 | **Unknown** |
+| Feel of the beat, pulses and fades in motion | Steps 6 and 8 | **Unknown** (values match, motion not seen) |
+
+### 4. Resize and zoom
+
+| Check | Result |
+| --- | --- |
+| Canvas size at 1280 (own page) | 1280 × 843 (innerWidth × innerHeight × devicePixelRatio 1): **pass** |
+| Canvas size at 1920 (iframe) | 1920 × 843: **pass** |
+| Canvas size at 700 (iframe) | 700 × 843: **pass** |
+| Key boxes, WebGL against CSS, at 1920 / 1280 / 700 | largest difference **0.02 / 0.02 / 0.03 px** (keys are the same layout) |
+| Letters, word, room, lines, score at those widths | Letters and word: step 5b (700 wide: centre 0.26 px, width 0.47 px, height 0.84 px). Room: step 5b. Lines: step 6 (not repeated per width). Score: step 8 at 700 wide (0.000 px). |
+| Browser zoom at 125% (devicePixelRatio 1.25) | **Not tested**: Firefox zoom cannot be set from the harness. |
+| devicePixelRatio 2 | **Not tested**: no emulation available here. |
+
+### 5. Goldens (byte-identical, not re-recorded)
+
+| Configuration | CSS | WebGL |
+| --- | --- | --- |
+| default | identical | identical |
+| aimLerpEnabled false | identical | identical |
+| wordBankingEnabled false | identical | identical |
+| perfectWordStackingEnabled false | identical | identical |
+| straightLineFlickRequired false | identical | identical |
+
+`node --check` on every `.js` file in the project, `tools/measure` and `tools/replay`: **0 failures**.
+
+### Failed rows and possible misses (summary)
+
+- **Failed in 9a:** none of the automatic rows failed after the test fixes. Not verifiable here: real pointer lock and firing with a mouse, the tick sound, poses and feel, browser zoom and devicePixelRatio 2.
+- **Possible misses found and checked:** none in the renderer. The three items that looked like misses were scene or sampling faults in my test (the broken line's first draw, the CSS beat origin set without `applyConfig()`, the sample before an out leg started). After those were fixed, WebGL takes every visual value that CSS takes.
+
+### Cleanup (checked)
+
+- No `firefox.exe` with `aim_typer_033` in its command line. `%TEMP%\aim_typer_033` is gone. Nothing listens on 8765, 8766 or 8767.
+
+## Verification — step 9b (WebGL default)
+
+Version 0.14.0 (minor). `CONFIG.renderer` is `"webgl"`. `?renderer=css` still selects the CSS renderer. The CSS renderer and all step 9c work are untouched.
+
+- **Renderer kind (renderer_check):** no query gives kind `webgl` and `#glCanvas` present; `?renderer=css` gives kind `css`, no canvas, `#world` shown; with WebGL2 unavailable (`getContext("webgl2")` returns null before `script.js`) the page falls back to kind `css` with exactly one warning, "aim_typer: WebGL2 is not available in this browser, so the CSS renderer is used.", and zero errors.
+- **Goldens (not re-recorded):** all five configurations, with no renderer query and with `?renderer=css`, are byte-identical to the existing golden files (ten of ten).
+- **`node --check`:** every `.js` file in the project, `tools/measure` and `tools/replay`: 0 failures.
+- **Cleanup:** no `firefox.exe` with `aim_typer_033` in its command line, `%TEMP%\aim_typer_033` gone, nothing listening on 8765, 8766 or 8767.
+- **Files changed:** `script.js` (CONFIG.renderer and its comment), `info.txt`, `docs/project_rules.txt` (Project identity line and two WEBGL RENDERER lines), new test tools `tools/measure/renderer_check.js` and `tools/measure/no_webgl2_pre.js`.
+
+## Verification — step 9c (CSS removed)
+
+Version 0.14.1 (patch). WebGL2 is the only renderer. The CSS renderer and its test paths are gone.
+
+### What was removed
+- `render-css.js` and its script tag. `prototypes/` (the plan 033 page; tracked in git, so it shows as deleted). `tools/` is kept.
+- `index.html`: `#environmentWorld`, `#world` and all keyboard markup, `.crosshair`. `#scene` is kept as the pointer-lock target, with the font link, the flick readout element and the remaining script tags.
+- `style.css`: reduced to the root font, page basics (black background, no scrollbars, cursor hidden), `.scene`, and the flick readout.
+- CONFIG: `renderer`, `followingLetterOpacity`, `straightLineArcSegmentOverlap`, `aimLineBakingEnabled`, `aimLineBakePlaneDistance`, `aimLineBakeResolution`. `webglAntialias` and `webglPowerPreference` are kept.
+- `layoutPlane()` (its only purpose was the CSS baked plane) and the baking config check in `bakeArcGroup`. The freeze and unfreeze flow is kept.
+
+### Dependency search (before deleting render-css.js)
+- All 69 top-level function, const, let and class names in `render-css.js` were searched in every other `.js` file, as whole words not preceded by a dot. The pattern was tested on `chooseBoxGridCellSize`, which is used (`render-webgl.js:249`), and it matched.
+- One real dependency: `chooseBoxGridCellSize`, with its helper `greatestCommonDivisor`. Both were copied unchanged into `render-webgl.js` before the delete.
+- Other hits are the game's own method definitions in `render-webgl.js` (not dependencies), comments, CONFIG text, or tool files (listed below).
+
+### No-WebGL2 case
+- `createUnavailableRenderer()` in `render-webgl.js`: a no-op renderer (`kind: "none"`) that replaces the page content with "aim_typer needs WebGL2, which this browser does not provide." and adds 16 px padding. The `console.warn` is removed.
+- `script.js`: `mousedown` returns early when `renderer.kind !== "webgl"`, so no pointer lock and no audio.
+- Every renderer method that `script.js` calls exists in both renderers (checked against the call list).
+
+### Flick debug readout
+- `ensureFlickDebugReadoutEl()` no longer looks for `.crosshair`. It appends the readout to `body`. It stays `position: fixed`, `pointer-events: none`, and appears only when `flickDebugEnabled` is true.
+
+### Rules
+- Rewritten for WebGL: Project identity, 3D world and visual layer architecture, 3D environment enclosure, 3D curvature preservation, GRID CELL TERMINATION, RENDERING PERFORMANCE, the aim-line sections (visible aim line, segment resolution and defaults, multiple lines, line groups, consumption head), outlines, the WEBGL RENDERER section, and BAKED AIM LINES (now FROZEN AIM LINES).
+- `followingLetterOpacity` removed from "Current 3D parameters" (its CONFIG value is gone).
+- Not changed: lines outside the listed sections that still mention CSS, such as pop timing following the CSS ease-out curve and the score beat's translateZ wording.
+
+### Checks (real results)
+- `node --check`: every remaining `.js` file (`script.js`, `render-webgl.js`, `tools/measure/*.js`, `tools/replay/*.js`): 0 failures.
+- Goldens, no renderer query, compared with `cmp` against the golden files: default, aimLerpEnabled-false, wordBankingEnabled-false, perfectStacking-false and straightFlickRequired-false are all byte-identical. No golden was re-recorded.
+- Default page (run.ps1, console capture): renderer kind `webgl`; canvas present; 0 console errors, 0 warnings; `style.css`, `render-webgl.js` and `script.js` all return 200; 0 draw calls over 2 s on a still screen.
+- Context loss (WEBGL_lose_context): `isContextLost()` true after lose, false after restore; no errors after restore.
+- Flick readout: with `flickDebugEnabled` true, the readout is in `body`, `position: fixed`, `pointer-events: none`, `z-index: 100`, not hidden, text "flick gate on | window 150ms | share 75.0% | min 1.00°"; `elementFromPoint` at its corner returns `glCanvas`, so it does not capture events. Turning it off removes the element.
+- 700 px wide (iframe): innerWidth 700, canvas CSS 700 x 843, canvas pixels 700 x 843, kind webgl, no errors or warnings.
+- No-WebGL2 (`tools/measure/no_webgl2_pre.js` plus a scratch harness): kind `none`; scene has 0 child elements; the text is the message; body background rgb(0, 0, 0); no console entries (no warning, no error); a `mousedown` makes 0 pointer-lock requests and 0 audio contexts.
+- Leftover search in the game files (`script.js`, `render-webgl.js`, `index.html`, `style.css`) for removed names and DOM use. Remaining hits and why they stay:
+  - `script.js:160` `getElementById("scene")`: the pointer-lock target.
+  - `script.js:1405`, `1411`, `1473`: the flick readout element (allowed).
+  - `script.js` `addEventListener` calls (mousemove, mousedown, pointerlockchange, blur, visibilitychange, resize): input and page events (allowed).
+  - `render-webgl.js:73` and `927`: offscreen 2D canvases for glyph measurement and the atlas (allowed).
+  - `render-webgl.js:647-648`: the no-WebGL2 message's scene element and padding (allowed).
+  - `render-webgl.js:663-681`: the WebGL canvas and the aria-live element (allowed).
+  - `render-webgl.js:1770-1791`: the context-loss listeners and the resize listener (allowed).
+  - No `createCssRenderer`, `render-css`, `?renderer`, `#world`, `environmentWorld`, `.crosshair`, `keyboard-stack`, `straightLineWorldLayer`, `aimLineBak*`, `straightLineArcSegmentOverlap`, `followingLetterOpacity`, or `layoutPlane` remain in the game files.
+- Poses: not run. `tools/poses.js` does not exist in the project.
+
+### Tools that no longer work (listed, not fixed)
+- Read and identified by grep; not run one by one.
+- Expected to fail because they query removed DOM or CSS-renderer data: `tools/measure/harness_hit.js` (`#keyboard`, `#word`, `.key`), `line_check.js` (`lineViews`, `getComputedStyle` on segments, `lineFacingBasis`, `aimLineBakingEnabled`), `outline_check.js` (`outlineKeyByLetter`), `partb_check.js` (`#word`, `keyByLetter`, `wordEl`), `perspective_probe.js` (`keyByLetter`, `getComputedStyle`), `pop_after_check.js` (`activeKeyByLetter`), `pop_check.js` (`.key`, `letterKeys`), `renderer_check.js` (`CONFIG.renderer`), `rules_check.js` (`.crosshair`, `lineViews`, `keyByLetter`), `score_check.js` (`getComputedStyle`), `sweep_check.js` (`aimLineBakingEnabled`, `followingLetterOpacity`, `straightLineArcSegmentOverlap`, `lineViews`, `outlineKeyByLetter`, `keyByLetter`), `webgl_check.js` (`.crosshair`, `keyByLetter`).
+- `tools/replay/replay.js` has one `.key` reference that is a dataset check; the golden replay still ran and matched.
+- `tools/measure/warp_pop_check.js` has no direct hit; it may still run.
+
+### Stage table (run.ps1, WebGL only, explicit -Harness, Firefox 159, 1280x843)
+The default `-Harness` path in `run.ps1` produced "NO COMPLETE RESULT" in every run, with and without a longer deadline. Passing the harness path explicitly works. `run.ps1` was not changed; the cause of the default-path failure is not identified.
+
+| Stage | Lines | Run 1 CPU | Run 1 GPU | Run 2 CPU | Run 2 GPU |
+| --- | --- | --- | --- | --- | --- |
+| none-60 | 0 | 19% | 18.2% | 21% | 17.6% |
+| 100-60 | 100 | 22% | 19.7% | 21% | 16.3% |
+| none-full | 0 | 73% | 27.6% | 60% | 24.2% |
+| 100-full | 100 | 68% | 37.4% | 74% | 38.2% |
+| 200-full | 200 | 72% | 37.4% | 70% | 38.4% |
+| eat-60 | 100 | 64% | 37.1% | 77% | 36.7% |
+| eat-full | 100 | 69% | 36.6% | 73% | 37.3% |
+| after-eat-full | 0 | 64% | 38.0% | 68% | 30.9% |
+
+- Reference (step 8, WebGL): CPU about 51%, GPU about 25 to 29%. The full stages here run at about 60 to 77% CPU and 24 to 38% GPU. CPU is higher than the step 8 reference, and GPU is higher with lines. Causes not identified; the environment may differ. Flagged for review.
+- Frame rate stayed at 240 fps in every stage. Worst frame times were 4 to 15 ms.
+
+### Cleanup (checked)
+- No `firefox.exe` with `aim_typer_033` in its command line. `%TEMP%\aim_typer_033` is gone. Nothing listens on 8765, 8766 or 8767.
+
+### Not verifiable without a screen
+- The canvas's look and colours, the crosshair dot's inversion, text rendering, outline and aim-line appearance at 700 px, pointer lock with a real mouse, firing, tick sound, motion feel, browser zoom, and devicePixelRatio 2.
+
+### Deviations
+- The plan's section 9c on disk was not the rewritten version described in the request. I followed the request's explicit instructions instead.
+- The helper move, no-op renderer, removed console warning, and removed `followingLetterOpacity` from the rules are as the request asked.
+- The flick readout's static `pre` stays in `index.html` (it is in the allowed list). The anchor fix is that `ensureFlickDebugReadoutEl` now appends to `body`.

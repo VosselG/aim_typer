@@ -3,6 +3,8 @@
 // Change these values to tune the 3D aimer.
 // ------------------------------------------------------------
 const CONFIG = {
+  webglAntialias: true,            // WebGL context antialiasing (applies at page load).
+  webglPowerPreference: "default", // WebGL power preference: "default", "low-power" or "high-performance" (applies at page load).
   perspective: 600,          // px. Camera distance / field of view. Lower = stronger perspective.
   mouseSensitivity: 0.10,   // degrees per mouse movement unit.
   maxYaw: 64,                // max camera look left/right in degrees.
@@ -16,7 +18,6 @@ const CONFIG = {
   verticalDepth: 10,         // px. Top/bottom rows move TOWARD the viewer.
   curvePower: 1.7,           // curvature shape. Higher = flatter center, stronger edges.
 
-  followingLetterOpacity: 0.45, // legacy tuning value retained for compatibility.
   keyPopDepth: 28,           // px. How far the current target pops along its own local normal.
   followingPopRatio: 0.5,    // 0-1. Preview pop distance relative to the current target.
   keyPopDuration: 0.25,      // seconds. Ease-out duration for popping out and returning.
@@ -65,10 +66,6 @@ const CONFIG = {
   straightLineWorldDistance: 500, // world px. Radius of the invisible aim shell used only for line rendering.
   straightLineArcMaxSegments: 32, // maximum reusable 3D pieces used to draw the spherical aim line.
   straightLineArcDegreesPerSegment: 3, // target angular span per visual segment.
-  straightLineArcSegmentOverlap: 0.75, // world px. Tiny overlap that hides seams between aim-line pieces.
-  aimLineBakingEnabled: true,      // true = frozen aim lines are painted on one canvas plane in the world. false = every line stays 3D pieces.
-  aimLineBakePlaneDistance: 400,   // world px from the camera pivot. Must stay nearer than the keys and straightLineWorldDistance.
-  aimLineBakeResolution: 1.5,      // canvas pixels per plane px, before devicePixelRatio. Higher = sharper, more memory.
   straightLineLandedExitGraceMs: 35, // ms. Tiny target-edge flicker grace after a valid landing.
 
   // Aim-line tick sound (procedural Web Audio).
@@ -157,44 +154,27 @@ let cameraYaw = 0;
 let cameraPitch = 0;
 let targetCameraYaw = 0;
 let targetCameraPitch = 0;
-let aimLerpFrameId = 0;
+let aimLerpActive = false; // the smoothing loop wants frames
 let lastAimLerpTime = 0;
 
 const scene = document.getElementById("scene");
-const world = document.getElementById("world");
-const environmentWorld = document.getElementById("environmentWorld");
-const wordEl = document.getElementById("word");
-const keyboard = document.getElementById("keyboard");
-const outlineKeyboard = document.getElementById("outlineKeyboard");
-const activeKeyboard = document.getElementById("activeKeyboard");
-const environment = document.getElementById("environment");
-const scoreEl = document.getElementById("score");
-const scoreValueEl = document.getElementById("scoreValue");
-const scoreOriginVisualizerEl = document.getElementById("scoreOriginVisualizer");
-const bankRowsEl = document.getElementById("bankRows");
-const straightLineWorldLayer = document.getElementById("straightLineWorldLayer");
+// All drawing goes through the WebGL renderer (render-webgl.js). Without WebGL2 a plain message is shown instead.
+const pageQuery = new URLSearchParams(window.location.search);
+// WebGL context settings, read the same way at page load (for the GPU cost test only).
+if (pageQuery.has("webglAntialias")) CONFIG.webglAntialias = pageQuery.get("webglAntialias") !== "false";
+if (pageQuery.has("webglPowerPreference")) CONFIG.webglPowerPreference = pageQuery.get("webglPowerPreference");
+const renderer = createWebglRenderer() || createUnavailableRenderer();
 let straightLineArcGroups = [];
 let activeArcGroup = null;
 let committedWordArcs = [];
 // Frozen aim lines are painted once on this single plane instead of being kept
 // as many 3D pieces. The camera only rotates around its pivot, so a line projected
 // through the pivot onto any surface looks identical from every view.
-const bakedLineCanvas = document.createElement("canvas");
-bakedLineCanvas.className = "straight-line-bake-plane";
-straightLineWorldLayer.appendChild(bakedLineCanvas);
-const bakedLineContext = bakedLineCanvas.getContext("2d");
-let bakedArcGroups = [];
-let bakedLinePaintQueued = false;
-let bakedPlaneHalfWidth = 0;
-let bakedPlaneHalfHeight = 0;
-let bakedPlaneScale = 1;
 let wordBankTransfers = [];
-let wordBankTransferFrameId = 0;
 let scoreDrains = [];
 let wordBankTransferGeneration = 0;
 let nextWordBankTransferId = 1;
 let scoreDisplayOverride = null;
-let scoreBankBeatAnimation = null;
 let appliedWordBankingEnabled = Boolean(CONFIG.wordBankingEnabled);
 let appliedPerfectWordStacking = Boolean(CONFIG.perfectWordStackingEnabled);
 // Perfect word stacking. A finished word whose own letters were all joined by
@@ -206,18 +186,8 @@ let currentWordHasMissedLink = false;
 // Chain multiplier (display only). Confirmed words currently held in the stack.
 let chainWordCount = 0;
 
-const letterKeys = [...keyboard.querySelectorAll("[data-key]")];
-const keyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
-
-// Duplicate only the keyboard geometry. All two layers sit inside ONE world,
-// so camera perspective is calculated once and remains identical for all of them.
-activeKeyboard.innerHTML = keyboard.innerHTML;
-outlineKeyboard.innerHTML = keyboard.innerHTML;
-
-const activeKeys = [...activeKeyboard.querySelectorAll("[data-key]")];
-const activeKeyByLetter = new Map(activeKeys.map((key) => [key.dataset.key, key]));
-const outlineKeys = [...outlineKeyboard.querySelectorAll("[data-key]")];
-const outlineKeyByLetter = new Map(outlineKeys.map((key) => [key.dataset.key, key]));
+// Key letters in keyboard order (the same order as the key elements in index.html).
+const KEY_LETTERS = "qwertyuiopasdfghjklzxcvbnm".split("");
 
 // Cached base geometry for each key. Pop motion is derived from the same
 // rotations that make the curved key face the player, so the key extrudes
@@ -284,7 +254,7 @@ let flickDebugReadoutEl = null;
 let flickDebugEntries = [];
 let lineDepartureKeyLetter = null;
 let hoveredTargetLetter = null;
-let hoverFrameId = 0;
+let hoverPending = false; // a hover recalculation is due this frame
 let hoverForcePending = false;
 let pendingNextWordDepartureKeyLetter = null;
 let lineArrivalLocked = false;
@@ -297,14 +267,6 @@ let lineTickLastTime = 0;
 let lineTickSpeed = -1; // smoothed drawn-line speed in deg/s; -1 = not measured yet.
 let lineTickPhase = 0; // 0..1 position between ticks.
 const keyOutlineStateByLetter = new Map();
-
-[...activeKeys, ...outlineKeys].forEach((key) => {
-  key.tabIndex = -1;
-  key.removeAttribute("aria-label");
-  // Overlay visuals use data-key / pseudo-elements only. The copied (transparent)
-  // letter text would still be painted on every overlay layer each frame.
-  key.textContent = "";
-});
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -327,280 +289,6 @@ function validHexColor(value, fallback = "#ff0000") {
   return /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/.test(color) ? color : fallback;
 }
 
-function greatestCommonDivisor(a, b) {
-  let left = Math.max(1, Math.round(Math.abs(a)));
-  let right = Math.max(1, Math.round(Math.abs(b)));
-
-  while (right !== 0) {
-    const remainder = left % right;
-    left = right;
-    right = remainder;
-  }
-
-  return left;
-}
-
-function chooseBoxGridCellSize(width, height, depth, preferredSize) {
-  // One shared cell size is used across all six faces. By choosing a divisor
-  // common to width, height, and depth, every surface ends on a complete
-  // square cell and shared wall divisions stay aligned at the cube edges.
-  const common = greatestCommonDivisor(greatestCommonDivisor(width, height), depth);
-  const preferred = positiveNumber(preferredSize, 160, 1);
-  let best = 1;
-  let bestDistance = Math.abs(preferred - 1);
-
-  for (let divisor = 1; divisor * divisor <= common; divisor += 1) {
-    if (common % divisor !== 0) continue;
-
-    const paired = common / divisor;
-    for (const candidate of [divisor, paired]) {
-      const distance = Math.abs(candidate - preferred);
-      if (distance < bestDistance || (distance === bestDistance && candidate > best)) {
-        best = candidate;
-        bestDistance = distance;
-      }
-    }
-  }
-
-  return best;
-}
-
-function addBoxFaceGrid(face, width, height, cellSize) {
-  const columns = Math.max(1, Math.round(width / cellSize));
-  const rows = Math.max(1, Math.round(height / cellSize));
-
-  const thickness = Math.max(0.25, Number(CONFIG.environmentLineThickness) || 1);
-  const opacity = clamp(CONFIG.environmentOpacity, 0, 1);
-
-  // Only interior divisions are drawn here. The twelve physical box edges are
-  // rendered once by buildBoxEnvironment(), preventing bright/doubled borders.
-  // All divisions live in one SVG background so each wall stays one element
-  // instead of one 3D layer per line.
-  let path = "";
-  for (let column = 1; column < columns; column += 1) {
-    path += `M${column * cellSize} 0V${height}`;
-  }
-
-  for (let row = 1; row < rows; row += 1) {
-    path += `M0 ${row * cellSize}H${width}`;
-  }
-
-  if (!path) {
-    face.style.backgroundImage = "none";
-    return;
-  }
-
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
-    `<path d="${path}" fill="none" stroke="rgba(255,255,255,${opacity})" stroke-width="${thickness}" shape-rendering="crispEdges"/>` +
-    `</svg>`;
-
-  face.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-  face.style.backgroundSize = "100% 100%";
-  face.style.backgroundRepeat = "no-repeat";
-}
-
-function createBoxFace(className, width, height, transform, cellSize) {
-  const face = document.createElement("div");
-  face.className = `environment-box-face ${className}`;
-  face.style.width = `${width}px`;
-  face.style.height = `${height}px`;
-  face.style.marginLeft = `${-width / 2}px`;
-  face.style.marginTop = `${-height / 2}px`;
-  face.style.transform = transform;
-  addBoxFaceGrid(face, width, height, cellSize);
-  return face;
-}
-
-function createBoxEdge(length, transform) {
-  const edge = document.createElement("div");
-  edge.className = "environment-box-edge";
-  edge.style.width = `${length}px`;
-  edge.style.marginLeft = `${-length / 2}px`;
-  edge.style.transform = transform;
-  return edge;
-}
-
-function buildBoxEnvironment(fragment) {
-  const width = Math.round(positiveNumber(CONFIG.environmentBoxWidth, 2400, 200));
-  const height = Math.round(positiveNumber(CONFIG.environmentBoxHeight, 1600, 200));
-  const depth = Math.round(positiveNumber(CONFIG.environmentBoxDepth, 2400, 200));
-  const cellSize = chooseBoxGridCellSize(
-    width,
-    height,
-    depth,
-    CONFIG.environmentBoxGridSize
-  );
-
-  // Complete six-sided room. The enclosure now surrounds the player/camera
-  // reference and the keyboard instead of behaving like front-facing scenery.
-  fragment.appendChild(
-    createBoxFace(
-      "environment-box-face--back",
-      width,
-      height,
-      `translateZ(${-depth / 2}px)`,
-      cellSize
-    )
-  );
-
-  fragment.appendChild(
-    createBoxFace(
-      "environment-box-face--front",
-      width,
-      height,
-      `translateZ(${depth / 2}px) rotateY(180deg)`,
-      cellSize
-    )
-  );
-
-  fragment.appendChild(
-    createBoxFace(
-      "environment-box-face--left",
-      depth,
-      height,
-      `translateX(${-width / 2}px) rotateY(90deg)`,
-      cellSize
-    )
-  );
-
-  fragment.appendChild(
-    createBoxFace(
-      "environment-box-face--right",
-      depth,
-      height,
-      `translateX(${width / 2}px) rotateY(-90deg)`,
-      cellSize
-    )
-  );
-
-  fragment.appendChild(
-    createBoxFace(
-      "environment-box-face--top",
-      width,
-      depth,
-      `translateY(${-height / 2}px) rotateX(-90deg)`,
-      cellSize
-    )
-  );
-
-  fragment.appendChild(
-    createBoxFace(
-      "environment-box-face--bottom",
-      width,
-      depth,
-      `translateY(${height / 2}px) rotateX(90deg)`,
-      cellSize
-    )
-  );
-
-  // Draw each physical box edge exactly once. Face grids are offset away
-  // from their boundaries, so shared corners never stack two or three lines.
-  // Edges intentionally use the same opacity/thickness as ordinary grid lines.
-  const halfW = width / 2;
-  const halfH = height / 2;
-  const halfD = depth / 2;
-
-  // X-axis edges: top/bottom × front/back.
-  [-halfH, halfH].forEach((y) => {
-    [-halfD, halfD].forEach((z) => {
-      fragment.appendChild(createBoxEdge(width, `translate3d(0px, ${y}px, ${z}px)`));
-    });
-  });
-
-  // Y-axis edges: left/right × front/back.
-  [-halfW, halfW].forEach((x) => {
-    [-halfD, halfD].forEach((z) => {
-      fragment.appendChild(
-        createBoxEdge(height, `translate3d(${x}px, 0px, ${z}px) rotateZ(90deg)`)
-      );
-    });
-  });
-
-  // Z-axis edges: left/right × top/bottom.
-  [-halfW, halfW].forEach((x) => {
-    [-halfH, halfH].forEach((y) => {
-      fragment.appendChild(
-        createBoxEdge(depth, `translate3d(${x}px, ${y}px, 0px) rotateY(90deg)`)
-      );
-    });
-  });
-}
-
-function createSphereRing(radius, transform, isMajor = false) {
-  const diameter = Math.max(2, radius * 2);
-  const ring = document.createElement("div");
-  ring.className = `environment-sphere-ring${isMajor ? " environment-sphere-ring--major" : ""}`;
-  ring.style.width = `${diameter}px`;
-  ring.style.height = `${diameter}px`;
-  ring.style.marginLeft = `${-diameter / 2}px`;
-  ring.style.marginTop = `${-diameter / 2}px`;
-  ring.style.transform = transform;
-  return ring;
-}
-
-function buildSphereEnvironment(fragment) {
-  const radius = positiveNumber(CONFIG.environmentSphereRadius, 1400, 100);
-  const longitudeCount = boundedInteger(CONFIG.environmentSphereLongitudes, 12, 3, 32);
-  const latitudeCount = boundedInteger(CONFIG.environmentSphereLatitudes, 7, 1, 24);
-
-  // A CSS circle in the XY plane is a great-circle longitude. Rotating the
-  // plane around Y creates evenly distributed longitude references.
-  for (let index = 0; index < longitudeCount; index += 1) {
-    const angle = index * (180 / longitudeCount);
-    const normalized = ((angle % 90) + 90) % 90;
-    const isMajor = Math.abs(normalized) < 0.001;
-    fragment.appendChild(
-      createSphereRing(radius, `rotateY(${angle}deg)`, isMajor)
-    );
-  }
-
-  // Latitude rings use the sphere equation so rings correctly shrink toward
-  // the poles instead of being identical flat circles stacked in Y.
-  for (let index = 0; index < latitudeCount; index += 1) {
-    const latitudeDegrees = -90 + (index + 1) * (180 / (latitudeCount + 1));
-    const latitudeRadians = latitudeDegrees * Math.PI / 180;
-    const y = Math.sin(latitudeRadians) * radius;
-    const ringRadius = Math.max(1, Math.cos(latitudeRadians) * radius);
-    const isMajor = Math.abs(latitudeDegrees) < 0.001;
-
-    fragment.appendChild(
-      createSphereRing(
-        ringRadius,
-        `translateY(${y}px) rotateX(90deg)`,
-        isMajor
-      )
-    );
-  }
-}
-
-function buildEnvironment() {
-  environment.replaceChildren();
-
-  if (!CONFIG.environmentEnabled) {
-    environment.classList.add("is-hidden");
-    return;
-  }
-
-  environment.classList.remove("is-hidden");
-  environment.style.transform = `translate3d(${Number(CONFIG.environmentCenterX) || 0}px, ${Number(CONFIG.environmentCenterY) || 0}px, ${Number(CONFIG.environmentCenterZ) || 0}px)`;
-
-  const shape = String(CONFIG.environmentShape || "box").toLowerCase();
-  const normalizedShape = shape === "sphere" ? "sphere" : "box";
-  CONFIG.environmentShape = normalizedShape;
-  environment.dataset.shape = normalizedShape;
-
-  const fragment = document.createDocumentFragment();
-
-  if (normalizedShape === "sphere") {
-    buildSphereEnvironment(fragment);
-  } else {
-    buildBoxEnvironment(fragment);
-  }
-
-  environment.appendChild(fragment);
-}
-
 function setEnvironmentShape(shape) {
   const normalized = String(shape || "").toLowerCase();
   if (normalized !== "box" && normalized !== "sphere") {
@@ -608,7 +296,7 @@ function setEnvironmentShape(shape) {
   }
 
   CONFIG.environmentShape = normalized;
-  buildEnvironment();
+  renderer.rebuildEnvironment();
   return CONFIG.environmentShape;
 }
 
@@ -708,31 +396,6 @@ function computeKeyLayout(viewportWidth) {
   return { keys, worldWidth, worldHeight, wordHeight, keyboardHeight };
 }
 
-function setRawPopOffset(key, x, y, z) {
-  if (!key) return;
-  key.style.setProperty("--pop-x", `${x}px`);
-  key.style.setProperty("--pop-y", `${y}px`);
-  key.style.setProperty("--pop-z", `${z}px`);
-}
-
-function setKeyPopDistance(key, distance) {
-  if (!key) return;
-
-  const geometry = keyGeometryByLetter.get(key.dataset.key);
-  if (!geometry) {
-    setRawPopOffset(key, 0, 0, 0);
-    return;
-  }
-
-  const amount = Math.max(0, Number(distance) || 0);
-  setRawPopOffset(
-    key,
-    geometry.normalX * amount,
-    geometry.normalY * amount,
-    geometry.normalZ * amount
-  );
-}
-
 // CSS "ease-out" is cubic-bezier(0, 0, 0.58, 1); "ease" is cubic-bezier(0.25, 0.1, 0.25, 1).
 function cubicBezierEase(x1, y1, x2, y2, t) {
   if (t <= 0) return 0;
@@ -752,8 +415,6 @@ function cubicBezierEase(x1, y1, x2, y2, t) {
 const easeOut = (t) => cubicBezierEase(0, 0, 0.58, 1, t);
 
 const keyPopStates = new Map();
-const letterKeyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
-let keyPopFrameId = 0;
 
 function keyPopDistanceAt(letter, now) {
   const state = keyPopStates.get(letter);
@@ -805,11 +466,6 @@ function setKeyPopTarget(letter, target, now) {
 // A key is written once more after its pop ends, so it lands exactly on its target.
 // The active proxy uses the same distance as its base key.
 function renderKeyPops() {
-  if (keyPopFrameId) {
-    window.cancelAnimationFrame(keyPopFrameId);
-    keyPopFrameId = 0;
-  }
-
   const now = performance.now();
   let animating = false;
   keyPopStates.forEach((state, letter) => {
@@ -817,8 +473,7 @@ function renderKeyPops() {
     if (!moving && state.settled) return;
 
     const distance = keyPopDistanceAt(letter, now);
-    setKeyPopDistance(letterKeyByLetter.get(letter), distance);
-    setKeyPopDistance(activeKeyByLetter.get(letter), distance);
+    renderer.setKeyPop(letter, distance);
 
     if (moving) {
       animating = true;
@@ -827,7 +482,23 @@ function renderKeyPops() {
     }
   });
 
-  if (animating) keyPopFrameId = window.requestAnimationFrame(renderKeyPops);
+  if (animating) requestFrame();
+}
+
+function keyPopsMoving(now = performance.now()) {
+  let moving = false;
+  keyPopStates.forEach((state) => {
+    if (state.duration > 0 && now < state.startTime + state.duration) moving = true;
+  });
+  return moving;
+}
+
+// The display state of a key that is not hovered: the target, the key after it, or inactive.
+function baseKeyStateOf(letter) {
+  const word = currentWord();
+  if (letter === (word[typed.length] || null)) return "target";
+  if (letter === (word[typed.length + 1] || null)) return "following";
+  return "inactive";
 }
 
 function updateKeyDimming() {
@@ -838,22 +509,11 @@ function updateKeyDimming() {
   const previewPop = fullPop * clamp(CONFIG.followingPopRatio, 0, 1);
   const now = performance.now();
 
-  letterKeys.forEach((key) => {
-    const letter = key.dataset.key;
+  KEY_LETTERS.forEach((letter) => {
     const isNext = letter === nextLetter;
     const isFollowing = !isNext && letter === followingLetter;
-    key.classList.toggle("next-letter", isNext);
-    key.classList.toggle("following-letter", isFollowing);
-    key.classList.remove("future-letter");
-    key.classList.toggle("dimmed", !isNext && !isFollowing);
-    key.classList.remove("hover-target");
+    renderer.setKeyState(letter, isNext ? "target" : (isFollowing ? "following" : "inactive"));
     setKeyPopTarget(letter, isNext ? fullPop : (isFollowing ? previewPop : 0), now);
-
-    const activeProxy = activeKeyByLetter.get(letter);
-    if (activeProxy) {
-      activeProxy.classList.toggle("next-letter", isNext);
-      activeProxy.classList.remove("hover-target");
-    }
   });
   renderKeyPops();
 
@@ -866,9 +526,7 @@ function renderWord() {
   const safeTyped = typed.slice(0, word.length);
   const remaining = word.slice(safeTyped.length);
 
-  wordEl.innerHTML = `
-    <span class="typed">${safeTyped}</span><span class="remaining">${remaining}</span>
-  `;
+  renderer.setWord(safeTyped, remaining);
 
   updateKeyDimming();
 }
@@ -913,20 +571,16 @@ const keyFlashTimers = new Map();
 function flashKey(letter) {
   if (!letter) return;
 
-  const baseKey = letterKeys.find((candidate) => candidate.dataset.key === letter);
-  const activeProxy = activeKeyByLetter.get(letter);
-  const flashTargets = [baseKey, activeProxy].filter(Boolean);
-
   // Flash both the normal key and the top active-key proxy. This matters for
   // repeated letters: the same key can remain the white target after a hit,
   // so the proxy would otherwise cover the hit flash underneath it.
-  flashTargets.forEach((target) => target.classList.add("active"));
+  renderer.setKeyFlash(letter, true);
 
   const previousTimer = keyFlashTimers.get(letter);
   if (previousTimer) window.clearTimeout(previousTimer);
 
   const timer = window.setTimeout(() => {
-    flashTargets.forEach((target) => target.classList.remove("active"));
+    renderer.setKeyFlash(letter, false);
     keyFlashTimers.delete(letter);
   }, Math.max(0, Number(CONFIG.keyFlashMs) || 0));
 
@@ -957,114 +611,10 @@ function setChainWordCount(count) {
 
 function updateScoreDisplay() {
   const displayValue = scoreDisplayOverride ?? bankedScore;
-  scoreValueEl.textContent = formatScore(displayValue);
+  renderer.setScoreText(formatScore(displayValue));
   updateBankRows();
-  scoreEl.classList.toggle("is-hidden", !CONFIG.scoreEnabled);
-  scoreOriginVisualizerEl.classList.toggle(
-    "is-visible",
-    Boolean(CONFIG.scoreBankBeatOriginVisualizerEnabled)
-  );
-}
-
-function scoreBrightnessFilter(value) {
-  return `brightness(${Math.max(0, Number(value) || 0)})`;
-}
-
-// Overall-number pulse. It animates only #scoreValue (the number); the container
-// and the bank rows are never touched, so they neither move nor brighten with it.
-function resetScoreBankBeatVisual(cancelAnimation = true) {
-  if (cancelAnimation && scoreBankBeatAnimation) {
-    scoreBankBeatAnimation.cancel();
-  }
-  scoreBankBeatAnimation = null;
-  // Clear animation-owned inline properties so the CSS resting state applies again.
-  scoreValueEl.style.transform = "";
-  scoreValueEl.style.filter = "";
-}
-
-function triggerScoreBankBeat() {
-  if (!CONFIG.scoreEnabled) {
-    resetScoreBankBeatVisual(true);
-    return;
-  }
-
-  const inDuration = Math.max(0, Number(CONFIG.scoreBankBeatInDuration) || 0);
-  const outDuration = Math.max(0, Number(CONFIG.scoreBankBeatOutDuration) || 0);
-  const totalDuration = inDuration + outDuration;
-  const restBrightness = clamp(CONFIG.scoreBrightness, 0, 1);
-  const flashBrightness = Math.max(0, Number(CONFIG.scoreBankFlashBrightness) || 0);
-  const beatDepth = Number(CONFIG.scoreBankBeatDepth) || 0;
-  const beatScale = Math.max(0.01, Number(CONFIG.scoreBankBeatScale) || 1);
-
-  resetScoreBankBeatVisual(true);
-
-  if (totalDuration <= 0 || typeof scoreValueEl.animate !== "function") {
-    return;
-  }
-
-  // The container's resting brightness multiplies the number's own brightness,
-  // so the number's peak is scaled to reach the configured flash overall.
-  const numberPeakBrightness = restBrightness > 0 ? flashBrightness / restBrightness : 1;
-  const peakOffset = clamp(inDuration / totalDuration, 0, 1);
-
-  const animation = scoreValueEl.animate(
-    [
-      {
-        transform: "translateZ(0px) scale(1)",
-        filter: scoreBrightnessFilter(1),
-        offset: 0,
-        easing: "ease-out"
-      },
-      {
-        transform: `translateZ(${beatDepth}px) scale(${beatScale})`,
-        filter: scoreBrightnessFilter(numberPeakBrightness),
-        offset: peakOffset,
-        easing: "ease"
-      },
-      {
-        transform: "translateZ(0px) scale(1)",
-        filter: scoreBrightnessFilter(1),
-        offset: 1
-      }
-    ],
-    {
-      duration: totalDuration * 1000,
-      iterations: 1,
-      fill: "none"
-    }
-  );
-
-  scoreBankBeatAnimation = animation;
-  animation.addEventListener("finish", () => {
-    if (scoreBankBeatAnimation === animation) scoreBankBeatAnimation = null;
-  }, { once: true });
-}
-
-// Row pulse: scales one part of an equation row. Restarts rather than stacks, and
-// only ever touches the element it is given (never the container or the number).
-function pulseBankRowElement(element) {
-  if (!element || typeof element.animate !== "function") return;
-  if (element.bankPulseAnimation) element.bankPulseAnimation.cancel();
-
-  const inDuration = Math.max(0, Number(CONFIG.bankRowPulseInDuration) || 0);
-  const outDuration = Math.max(0, Number(CONFIG.bankRowPulseOutDuration) || 0);
-  const totalDuration = inDuration + outDuration;
-  if (totalDuration <= 0) return;
-  const peakScale = Math.max(0.01, Number(CONFIG.bankRowPulseScale) || 1);
-
-  const animation = element.animate(
-    [
-      { transform: "scale(1)", offset: 0, easing: "ease-out" },
-      { transform: `scale(${peakScale})`, offset: inDuration / totalDuration, easing: "ease" },
-      { transform: "scale(1)", offset: 1 }
-    ],
-    { duration: totalDuration * 1000, iterations: 1, fill: "none" }
-  );
-
-  element.bankPulseAnimation = animation;
-  animation.addEventListener("finish", () => {
-    if (element.bankPulseAnimation === animation) element.bankPulseAnimation = null;
-  }, { once: true });
+  renderer.setScoreVisible(Boolean(CONFIG.scoreEnabled));
+  renderer.showDebugOriginDot(Boolean(CONFIG.scoreBankBeatOriginVisualizerEnabled));
 }
 
 function maxWordArcGroupCapacity() {
@@ -1078,21 +628,10 @@ function clearArcGroupFadeTimer(group) {
   group.fadeTimer = 0;
 }
 
-function hideArcGroupHead(group) {
-  if (!group || !group.head) return;
-  group.head.style.opacity = "0";
-  group.head.style.width = "0px";
-}
 
 function clearArcGroupSegments(group) {
   if (!group) return;
-  group.segments.forEach((segment) => {
-    segment.style.opacity = "0";
-    segment.style.width = "0px";
-  });
-  hideArcGroupHead(group);
-  group.activeSegmentCount = 0;
-  group.element.classList.remove("is-broken", "is-shown");
+  renderer.clearLine(group);
   group.broken = false;
 }
 
@@ -1120,18 +659,13 @@ function resetArcGroup(group, release = true) {
 }
 
 function createStraightLineArcGroup(segmentCount) {
-  const element = document.createElement("div");
-  element.className = "straight-line-arc-group";
   const group = {
-    element,
-    segments: [],
-    activeSegmentCount: 0,
+    segmentCount,
     inUse: false,
     committed: false,
     broken: false,
     fadeTimer: 0,
     visualGeneration: 0,
-    head: null,
     lineRef: null,
     startYaw: null,
     startPitch: null,
@@ -1140,29 +674,10 @@ function createStraightLineArcGroup(segmentCount) {
     bankPoints: 0,
     basePoints: 0,
     multiplier: 1,
-    baked: false,
-    bakedPoints: null
+    baked: false
   };
-
-  for (let index = 0; index < segmentCount; index += 1) {
-    const segment = document.createElement("div");
-    segment.className = "straight-line-segment";
-    segment.style.width = "0px";
-    segment.style.opacity = "0";
-    element.appendChild(segment);
-    group.segments.push(segment);
-  }
-
-  // One extra piece, appended last so it draws over the line. Used only as
-  // the bright leading point while an aim line is being consumed.
-  const head = document.createElement("div");
-  head.className = "straight-line-segment";
-  head.style.width = "0px";
-  head.style.opacity = "0";
-  element.appendChild(head);
-  group.head = head;
-
-  straightLineWorldLayer.appendChild(element);
+  // The renderer draws the group's segments; the group keeps only plain data.
+  renderer.attachLine(group, segmentCount);
   return group;
 }
 
@@ -1189,7 +704,7 @@ function ensureStraightLineArcGroupPool() {
   const requiredGroupCount = maxWordArcGroupCapacity();
   const requiredSegmentCount = boundedInteger(CONFIG.straightLineArcMaxSegments, 32, 1, 128);
   const segmentCountMatches = straightLineArcGroups.every(
-    (group) => group.segments.length === requiredSegmentCount
+    (group) => group.segmentCount === requiredSegmentCount
   );
 
   // Dynamic growth caused by overlapping completed-word transfers is allowed
@@ -1216,12 +731,10 @@ function ensureStraightLineArcGroupPool() {
     .filter(Boolean);
 
   straightLineArcGroups.forEach((group) => clearArcGroupFadeTimer(group));
-  straightLineArcGroups.forEach((group) => group.element.remove());
+  straightLineArcGroups.forEach((group) => renderer.detachLine(group));
   straightLineArcGroups = [];
   activeArcGroup = null;
   committedWordArcs = [];
-  bakedArcGroups = [];
-  queueBakedLinePaint();
 
   const rebuiltCount = Math.max(
     requiredGroupCount,
@@ -1281,112 +794,30 @@ function releaseActiveArcGroup() {
   activeArcGroup = null;
 }
 
-function bakedPlaneDistance() {
-  return Math.max(50, Number(CONFIG.aimLineBakePlaneDistance) || 400);
-}
 
 // Where the ray from the camera pivot through this orientation meets the plane.
-function bakedPlanePoint(yawDegrees, pitchDegrees) {
-  const yaw = degreesToRadians(yawDegrees);
-  const pitch = degreesToRadians(pitchDegrees);
-  const cosPitch = Math.cos(pitch);
-  const forward = cosPitch * Math.cos(yaw);
-  if (forward < 0.2) return null;
-
-  const distance = bakedPlaneDistance();
-  return {
-    x: distance * cosPitch * Math.sin(yaw) / forward,
-    y: distance * Math.sin(pitch) / forward
-  };
-}
 
 // Same yaw/pitch interpolation as the 3D pieces. Null means the line does not
 // fit on the plane, so it stays as 3D pieces instead of being cut off.
-function bakedPointsForArc(group) {
-  const deltaYaw = group.endYaw - group.startYaw;
-  const deltaPitch = group.endPitch - group.startPitch;
-  const degreesPerSegment = Math.max(0.25, Number(CONFIG.straightLineArcDegreesPerSegment) || 3);
-  const steps = clamp(
-    Math.ceil(Math.hypot(deltaYaw, deltaPitch) / degreesPerSegment),
-    1,
-    group.segments.length
-  );
-  const points = [];
 
-  for (let index = 0; index <= steps; index += 1) {
-    const t = index / steps;
-    const point = bakedPlanePoint(group.startYaw + deltaYaw * t, group.startPitch + deltaPitch * t);
-    if (!point || Math.abs(point.x) > bakedPlaneHalfWidth || Math.abs(point.y) > bakedPlaneHalfHeight) {
-      return null;
-    }
-    points.push(point);
-  }
-
-  return points;
-}
-
-function paintBakedLines() {
-  bakedLinePaintQueued = false;
-  const width = bakedLineCanvas.width;
-  const height = bakedLineCanvas.height;
-  bakedLineContext.setTransform(1, 0, 0, 1, 0, 0);
-  bakedLineContext.clearRect(0, 0, width, height);
-
-  // An empty plane is not drawn at all.
-  bakedLineCanvas.style.display = bakedArcGroups.length > 0 ? "block" : "none";
-  if (bakedArcGroups.length === 0) return;
-
-  const thickness = Math.max(0.25, Number(CONFIG.straightLineThickness) || 1);
-  const shellRadius = Math.max(1, Number(CONFIG.straightLineWorldDistance) || 500);
-  bakedLineContext.setTransform(bakedPlaneScale, 0, 0, bakedPlaneScale, width / 2, height / 2);
-  bakedLineContext.strokeStyle = validHexColor(CONFIG.straightLineColor, "#ffffff");
-  bakedLineContext.globalAlpha = clamp(CONFIG.straightLineOpacity, 0, 1);
-  // Same on-screen width as a piece on the aim shell.
-  bakedLineContext.lineWidth = thickness * bakedPlaneDistance() / shellRadius;
-  bakedLineContext.lineCap = "butt";
-  bakedLineContext.lineJoin = "round";
-
-  bakedArcGroups.forEach((group) => {
-    bakedLineContext.beginPath();
-    group.bakedPoints.forEach((point, index) => {
-      if (index === 0) bakedLineContext.moveTo(point.x, point.y);
-      else bakedLineContext.lineTo(point.x, point.y);
-    });
-    bakedLineContext.stroke();
-  });
-}
 
 // Runs after the current task and before the browser draws, so several changes
 // share one repaint and a line swapping to or from pieces never skips a frame.
-function queueBakedLinePaint() {
-  if (bakedLinePaintQueued) return;
-  bakedLinePaintQueued = true;
-  queueMicrotask(paintBakedLines);
-}
 
 function unbakeArcGroup(group) {
   if (!group || !group.baked) return;
   group.baked = false;
-  group.bakedPoints = null;
-  bakedArcGroups = bakedArcGroups.filter((candidate) => candidate !== group);
-  queueBakedLinePaint();
+  renderer.unfreezeLine(group);
 }
 
 function bakeArcGroup(group) {
-  if (!CONFIG.aimLineBakingEnabled || !group?.inUse || !arcGroupHasGeometry(group)) return false;
+  if (!group?.inUse || !arcGroupHasGeometry(group)) return false;
 
-  const points = bakedPointsForArc(group);
-  if (!points) return false;
-
-  group.bakedPoints = points;
-  if (!group.baked) {
-    group.baked = true;
-    bakedArcGroups.push(group);
-  }
+  if (!renderer.freezeLine(group)) return false;
+  group.baked = true;
   clearArcGroupFadeTimer(group);
   group.visualGeneration += 1;
   clearArcGroupSegments(group);
-  queueBakedLinePaint();
   return true;
 }
 
@@ -1399,39 +830,6 @@ function placeCommittedArc(group) {
 
 // Sized from the cached key geometry. It only ever grows, so a line that already
 // fits never stops fitting after a resize.
-function layoutBakedLinePlane() {
-  const distance = bakedPlaneDistance();
-  const perspective = Number(CONFIG.perspective) || 600;
-  const popDepth = Math.max(0, Number(CONFIG.keyPopDepth) || 0);
-  const margin = 60;
-
-  keyGeometryByLetter.forEach((geometry) => {
-    const model = geometry.hitModel;
-    const scale = distance / Math.max(1, perspective - model.cz - popDepth);
-    bakedPlaneHalfWidth = Math.max(bakedPlaneHalfWidth, (Math.abs(model.cx) + model.halfWidth) * scale + margin);
-    bakedPlaneHalfHeight = Math.max(bakedPlaneHalfHeight, (Math.abs(model.cy) + model.halfHeight) * scale + margin);
-  });
-
-  const planeWidth = Math.ceil(bakedPlaneHalfWidth * 2);
-  const planeHeight = Math.ceil(bakedPlaneHalfHeight * 2);
-  if (planeWidth <= 0 || planeHeight <= 0) return;
-
-  const resolution =
-    Math.max(0.25, Number(CONFIG.aimLineBakeResolution) || 1.5) * (window.devicePixelRatio || 1);
-  bakedPlaneScale = Math.min(resolution, 4096 / planeWidth, 4096 / planeHeight);
-
-  const backingWidth = Math.round(planeWidth * bakedPlaneScale);
-  const backingHeight = Math.round(planeHeight * bakedPlaneScale);
-  if (bakedLineCanvas.width !== backingWidth) bakedLineCanvas.width = backingWidth;
-  if (bakedLineCanvas.height !== backingHeight) bakedLineCanvas.height = backingHeight;
-
-  bakedLineCanvas.style.width = `${planeWidth}px`;
-  bakedLineCanvas.style.height = `${planeHeight}px`;
-  bakedLineCanvas.style.marginLeft = `${-planeWidth / 2}px`;
-  bakedLineCanvas.style.marginTop = `${-planeHeight / 2}px`;
-  bakedLineCanvas.style.transform = `translateZ(${perspective - distance}px)`;
-  queueBakedLinePaint();
-}
 
 function clearCommittedWordArcs() {
   committedWordArcs.forEach((group) => releaseArcGroup(group));
@@ -1442,18 +840,13 @@ function hideArcGroupVisual(group, immediate = false, broken = false) {
   if (!group) return;
   clearArcGroupFadeTimer(group);
   group.broken = Boolean(broken);
-  group.element.classList.toggle("is-broken", group.broken);
-
-  const activeCount = Math.min(group.activeSegmentCount, group.segments.length);
 
   if (immediate || Number(CONFIG.straightLineFadeDuration) <= 0) {
     clearArcGroupSegments(group);
     return;
   }
 
-  for (let index = 0; index < activeCount; index += 1) {
-    group.segments[index].style.opacity = "0";
-  }
+  renderer.fadeLine(group);
 
   const generation = group.visualGeneration;
   group.fadeTimer = window.setTimeout(() => {
@@ -1467,27 +860,8 @@ function hideStraightLineVisual(immediate = false, broken = false) {
   hideArcGroupVisual(activeArcGroup, immediate, broken);
 }
 
-function normalizeVector3(vector, fallback = { x: 0, y: 0, z: 1 }) {
-  const length = Math.hypot(vector.x, vector.y, vector.z);
-  if (length <= 1e-8) return { ...fallback };
-  return {
-    x: vector.x / length,
-    y: vector.y / length,
-    z: vector.z / length
-  };
-}
 
-function dotVector3(a, b) {
-  return a.x * b.x + a.y * b.y + a.z * b.z;
-}
 
-function crossVector3(a, b) {
-  return {
-    x: a.y * b.z - a.z * b.y,
-    y: a.z * b.x - a.x * b.z,
-    z: a.x * b.y - a.y * b.x
-  };
-}
 
 function aimWorldPointForOrientation(yawDegrees, pitchDegrees) {
   const radius = Math.max(1, Number(CONFIG.straightLineWorldDistance) || 500);
@@ -1610,85 +984,7 @@ function findArrivalKeyEdge(letter, anchorYaw, anchorPitch, currentYaw, currentP
   return bisectKeyBoundary(letter, anchorYaw, anchorPitch, currentYaw, currentPitch);
 }
 
-function lineFacingBasis(start, end) {
-  const segment = {
-    x: end.x - start.x,
-    y: end.y - start.y,
-    z: end.z - start.z
-  };
-  const length = Math.hypot(segment.x, segment.y, segment.z);
-  if (length <= 1e-6) return null;
 
-  const xAxis = {
-    x: segment.x / length,
-    y: segment.y / length,
-    z: segment.z / length
-  };
-
-  const midpoint = {
-    x: (start.x + end.x) / 2,
-    y: (start.y + end.y) / 2,
-    z: (start.z + end.z) / 2
-  };
-
-  const toCamera = normalizeVector3({
-    x: -midpoint.x,
-    y: -midpoint.y,
-    z: Number(CONFIG.perspective) - midpoint.z
-  });
-
-  const parallel = dotVector3(toCamera, xAxis);
-  let zAxis = {
-    x: toCamera.x - xAxis.x * parallel,
-    y: toCamera.y - xAxis.y * parallel,
-    z: toCamera.z - xAxis.z * parallel
-  };
-
-  if (Math.hypot(zAxis.x, zAxis.y, zAxis.z) <= 1e-6) {
-    const fallbackUp = Math.abs(xAxis.y) < 0.9
-      ? { x: 0, y: 1, z: 0 }
-      : { x: 0, y: 0, z: 1 };
-    zAxis = crossVector3(xAxis, fallbackUp);
-  }
-
-  zAxis = normalizeVector3(zAxis);
-  const yAxis = normalizeVector3(crossVector3(zAxis, xAxis), { x: 0, y: 1, z: 0 });
-
-  return { xAxis, yAxis, zAxis, length };
-}
-
-function render3DSegment(element, start, end, overlap = 0, opacity = CONFIG.straightLineOpacity) {
-  const basis = lineFacingBasis(start, end);
-  if (!basis) {
-    element.style.width = "0px";
-    element.style.opacity = "0";
-    return false;
-  }
-
-  const { xAxis, yAxis, zAxis, length } = basis;
-  const matrix = [
-    xAxis.x, xAxis.y, xAxis.z, 0,
-    yAxis.x, yAxis.y, yAxis.z, 0,
-    zAxis.x, zAxis.y, zAxis.z, 0,
-    0, 0, 0, 1
-  ].map((value) => Math.abs(value) < 1e-10 ? 0 : Number(value.toFixed(8))).join(",");
-
-  const thickness = Math.max(0.25, Number(CONFIG.straightLineThickness) || 1);
-  const safeOverlap = Math.max(0, Number(overlap) || 0);
-  const halfOverlap = safeOverlap / 2;
-  const renderStart = {
-    x: start.x - xAxis.x * halfOverlap,
-    y: start.y - xAxis.y * halfOverlap,
-    z: start.z - xAxis.z * halfOverlap
-  };
-
-  element.style.width = `${length + safeOverlap}px`;
-  element.style.transform =
-    `translate3d(${renderStart.x}px, ${renderStart.y}px, ${renderStart.z}px) ` +
-    `matrix3d(${matrix}) translate3d(0, ${-thickness / 2}px, 0)`;
-  element.style.opacity = String(clamp(opacity, 0, 1));
-  return true;
-}
 
 function renderArcGroupRange(group, fromT = 0, toT = 1, broken = false, showHead = false) {
   if (!group || !group.inUse || !arcGroupHasGeometry(group)) return;
@@ -1696,74 +992,7 @@ function renderArcGroupRange(group, fromT = 0, toT = 1, broken = false, showHead
   clearArcGroupFadeTimer(group);
   group.visualGeneration += 1;
   group.broken = Boolean(broken);
-  group.element.classList.toggle("is-broken", group.broken);
-
-  const safeFrom = clamp(Number(fromT) || 0, 0, 1);
-  const safeTo = clamp(Number(toT) || 0, safeFrom, 1);
-  const fullDeltaYaw = group.endYaw - group.startYaw;
-  const fullDeltaPitch = group.endPitch - group.startPitch;
-  const fullAngularSpan = Math.hypot(fullDeltaYaw, fullDeltaPitch);
-  const rangeFraction = safeTo - safeFrom;
-  const rangeAngularSpan = fullAngularSpan * rangeFraction;
-
-  // Near the end of a consume animation, do not force a one-segment speck.
-  if (rangeFraction <= 1e-6 || rangeAngularSpan <= 1e-4) {
-    clearArcGroupSegments(group);
-    group.broken = Boolean(broken);
-    group.element.classList.toggle("is-broken", group.broken);
-    return;
-  }
-
-  if (!group.element.classList.contains("is-shown")) {
-    group.element.classList.add("is-shown");
-    // A line being drawn keeps its normal fade-in. Without this style read, a group
-    // leaving display: none would not transition. A committed line must not fade:
-    // it replaces its painted copy in the same frame.
-    if (!group.committed) void window.getComputedStyle(group.segments[0]).opacity;
-  }
-
-  const visibleStartYaw = group.startYaw + fullDeltaYaw * safeFrom;
-  const visibleStartPitch = group.startPitch + fullDeltaPitch * safeFrom;
-  const visibleEndYaw = group.startYaw + fullDeltaYaw * safeTo;
-  const visibleEndPitch = group.startPitch + fullDeltaPitch * safeTo;
-  const deltaYaw = visibleEndYaw - visibleStartYaw;
-  const deltaPitch = visibleEndPitch - visibleStartPitch;
-  const degreesPerSegment = Math.max(0.25, Number(CONFIG.straightLineArcDegreesPerSegment) || 3);
-  const maxSegments = group.segments.length;
-  const activeCount = clamp(Math.ceil(rangeAngularSpan / degreesPerSegment), 1, maxSegments);
-  const overlap = Math.max(0, Number(CONFIG.straightLineArcSegmentOverlap) || 0);
-
-  let startPoint = aimWorldPointForOrientation(visibleStartYaw, visibleStartPitch);
-
-  for (let index = 0; index < activeCount; index += 1) {
-    const localT = (index + 1) / activeCount;
-    const yaw = visibleStartYaw + deltaYaw * localT;
-    const pitch = visibleStartPitch + deltaPitch * localT;
-    const endPoint = aimWorldPointForOrientation(yaw, pitch);
-    render3DSegment(group.segments[index], startPoint, endPoint, overlap);
-    startPoint = endPoint;
-  }
-
-  for (let index = activeCount; index < group.segments.length; index += 1) {
-    group.segments[index].style.opacity = "0";
-    group.segments[index].style.width = "0px";
-  }
-
-  group.activeSegmentCount = activeCount;
-
-  // Bright leading point on the consuming edge (the visible start of the range).
-  if (showHead && group.head) {
-    const headDegrees = Math.max(0.01, Number(CONFIG.consumptionHeadLength) || 1.5);
-    const headT = Math.min(1, headDegrees / rangeAngularSpan);
-    const headStart = aimWorldPointForOrientation(visibleStartYaw, visibleStartPitch);
-    const headEnd = aimWorldPointForOrientation(
-      visibleStartYaw + deltaYaw * headT,
-      visibleStartPitch + deltaPitch * headT
-    );
-    render3DSegment(group.head, headStart, headEnd, overlap, CONFIG.consumptionHeadOpacity);
-  } else {
-    hideArcGroupHead(group);
-  }
+  renderer.drawLineRange(group, fromT, toT, group.broken, showHead);
 }
 
 function renderArcGroup(group, broken = false) {
@@ -2185,8 +1414,7 @@ function ensureFlickDebugReadoutEl() {
   element.setAttribute("aria-hidden", "true");
   element.hidden = true;
 
-  const anchor = document.querySelector(".crosshair");
-  document.body.insertBefore(element, anchor || null);
+  document.body.appendChild(element);
   flickDebugReadoutEl = element;
   return element;
 }
@@ -2834,7 +2062,7 @@ function commitLandedStrokeToCurrentWord() {
     group.multiplier = multiplier;
     group.committed = true;
     group.broken = false;
-    group.element.classList.remove("is-broken");
+    renderer.setLineBroken(group, false);
     // Lets key outlines know when the eating reaches or leaves this line.
     group.lineRef = { started: false, finished: false };
     lastCommittedLineRef = group.lineRef;
@@ -2902,33 +2130,16 @@ function bankDrainRemaining(drain, now) {
 }
 
 // Rows are created once per batch (a discrete event), then only their text changes.
+// The renderer owns the elements (handle.*); the text cache below stays with the game.
 function createBankRowsForBatch() {
-  if (!bankRowsEl) return null;
-  const pair = document.createElement("div");
-  pair.className = "bank-row-pair";
-  const equation = document.createElement("span");
-  equation.className = "bank-row-equation";
-  const base = document.createElement("span");
-  base.className = "bank-eq-base";
-  const mult = document.createElement("span");
-  mult.className = "bank-eq-mult";
-  const worth = document.createElement("span");
-  worth.className = "bank-eq-worth";
-  equation.append(base, " × ", mult, " = ", worth);
-  const stack = document.createElement("span");
-  stack.className = "bank-row-stack";
-  pair.append(equation, stack);
-  // Newest stack first in DOM order: column-reverse puts it nearest the score.
-  bankRowsEl.insertBefore(pair, bankRowsEl.firstChild);
-  return {
-    pair, equation, base, mult, worth, stack,
-    baseText: "", multText: "", worthText: "", stackText: ""
-  };
+  const handle = renderer.createRowPair();
+  if (!handle) return null;
+  return { handle, baseText: "", multText: "", worthText: "", stackText: "" };
 }
 
 function removeBankRowPair(owner) {
   if (!owner || !owner.rows) return;
-  owner.rows.pair.remove();
+  renderer.removeRowPair(owner.rows.handle);
   owner.rows = null;
 }
 
@@ -2944,26 +2155,25 @@ function formatBankRowMultiplier(value) {
 function setBankRowText(rows, key, text) {
   if (rows[`${key}Text`] === text) return;
   rows[`${key}Text`] = text;
-  rows[key].textContent = text;
+  renderer.setRowPart(rows.handle, key, text);
 }
 
 function setBankRowPart(rows, key, text) {
   const previous = rows[`${key}Text`];
   if (previous === text) return null;
   rows[`${key}Text`] = text;
-  rows[key].textContent = text;
+  renderer.setRowPart(rows.handle, key, text);
   return previous;
 }
 
 // The worth of a line pulses when eating reaches the end of that line.
 function pulseBankRowWorth(batch) {
   if (!batch || !batch.rows) return;
-  pulseBankRowElement(batch.rows.worth);
+  renderer.pulseRowPart(batch.rows.handle, "worth");
 }
 
 // Runs every frame: only sets text, and only when it changed.
 function updateBankRows() {
-  if (!bankRowsEl) return;
   const now = performance.now();
 
   wordBankTransfers.forEach((batch) => {
@@ -2971,11 +2181,22 @@ function updateBankRows() {
     const current = batch.entries.find((entry) => entry && !entry.complete);
     // With no line left to eat, the last equation stays on screen until the drain ends.
     if (current) {
-      setBankRowPart(batch.rows, "base", formatBankRowNumber(current.basePoints));
+      // The base counts up with the fraction of this line that has been eaten, from 0 to its full points.
+      const currentIndex = batch.entries.indexOf(current);
+      const progress = sequentialWordBankEntryProgress(batch, currentIndex);
+      setBankRowPart(batch.rows, "base", formatBankRowNumber(current.basePoints * progress));
+      setBankRowPart(batch.rows, "baseFull", formatBankRowNumber(current.basePoints));
       // The multiplier pulses only when its value changes (not on first appearance).
       const replacedMultiplier = setBankRowPart(batch.rows, "mult", formatBankRowMultiplier(current.multiplier));
-      if (replacedMultiplier) pulseBankRowElement(batch.rows.mult);
+      if (replacedMultiplier) renderer.pulseRowPart(batch.rows.handle, "mult");
       setBankRowPart(batch.rows, "worth", formatBankRowNumber(current.points));
+    } else {
+      // The last line is eaten: its full base stays on screen until the drain ends.
+      const last = batch.entries[batch.entries.length - 1];
+      if (last) {
+        setBankRowPart(batch.rows, "base", formatBankRowNumber(last.basePoints));
+        setBankRowPart(batch.rows, "baseFull", formatBankRowNumber(last.basePoints));
+      }
     }
     // The stack total steps up when a line (or an outline) completes, and pulses on each step.
     const replacedStack = setBankRowPart(
@@ -2983,7 +2204,7 @@ function updateBankRows() {
       "stack",
       formatBankRowNumber(wordBankBatchCompletedPoints(batch) + batch.outlineCredited)
     );
-    if (replacedStack) pulseBankRowElement(batch.rows.stack);
+    if (replacedStack) renderer.pulseRowPart(batch.rows.handle, "stack");
   });
 
   scoreDrains.forEach((drain) => {
@@ -3086,10 +2307,6 @@ function releaseWordBankTransferBatch(batch) {
 }
 
 function finishAllWordBankTransfersImmediately() {
-  if (wordBankTransferFrameId) {
-    window.cancelAnimationFrame(wordBankTransferFrameId);
-    wordBankTransferFrameId = 0;
-  }
   wordBankTransferGeneration += 1;
 
   if (wordBankTransfers.length > 0) {
@@ -3114,7 +2331,6 @@ function finishAllWordBankTransfersImmediately() {
 }
 
 function updateWordBankTransfers(timestamp) {
-  wordBankTransferFrameId = 0;
   if (wordBankTransfers.length === 0 && scoreDrains.length === 0) {
     scoreDisplayOverride = null;
     updateScoreDisplay();
@@ -3180,7 +2396,7 @@ function updateWordBankTransfers(timestamp) {
         rows: batch.rows
       });
       // The last line's step into the full stack total pulses once; the count-down does not.
-      if (batch.rows) pulseBankRowElement(batch.rows.stack);
+      if (batch.rows) renderer.pulseRowPart(batch.rows.handle, "stack");
     });
 
     wordBankTransfers = remaining;
@@ -3197,28 +2413,16 @@ function updateWordBankTransfers(timestamp) {
     return false;
   });
   // The overall number pulses once when a stack has finished banking into it.
-  if (drainFinished) triggerScoreBankBeat();
+  if (drainFinished) renderer.playScoreBeat();
 
   updateKeyOutlineReleases();
   computeWordBankTransferScoreOverride();
   updateScoreDisplay();
-
-  if (wordBankTransfers.length > 0 || scoreDrains.length > 0) {
-    const generation = wordBankTransferGeneration;
-    wordBankTransferFrameId = window.requestAnimationFrame((nextTimestamp) => {
-      if (generation !== wordBankTransferGeneration) return;
-      updateWordBankTransfers(nextTimestamp);
-    });
-  }
 }
 
 function ensureWordBankTransferLoop() {
-  if (wordBankTransferFrameId || (wordBankTransfers.length === 0 && scoreDrains.length === 0)) return;
-  const generation = wordBankTransferGeneration;
-  wordBankTransferFrameId = window.requestAnimationFrame((timestamp) => {
-    if (generation !== wordBankTransferGeneration) return;
-    updateWordBankTransfers(timestamp);
-  });
+  if (wordBankTransfers.length === 0 && scoreDrains.length === 0) return;
+  requestFrame();
 }
 
 // ------------------------------------------------------------
@@ -3230,16 +2434,19 @@ function ensureWordBankTransferLoop() {
 function keyOutlineLetterState(letter) {
   let state = keyOutlineStateByLetter.get(letter);
   if (!state) {
-    state = { holds: 0, flashTimer: 0, generation: 0 };
+    state = { holds: 0, flashTimer: 0, generation: 0, shown: false, flashing: false };
     keyOutlineStateByLetter.set(letter, state);
   }
   return state;
 }
 
-function holdKeyOutline(letter) {
-  const element = outlineKeyByLetter.get(letter);
-  if (!element) return;
+// Shows one key's outline in the renderer: none, normal, or flash (outline and flash).
+function syncKeyOutline(letter) {
+  const state = keyOutlineLetterState(letter);
+  renderer.setKeyOutline(letter, state.shown ? (state.flashing ? "flash" : "normal") : "none");
+}
 
+function holdKeyOutline(letter) {
   const state = keyOutlineLetterState(letter);
   state.holds += 1;
   state.generation += 1;
@@ -3247,14 +2454,12 @@ function holdKeyOutline(letter) {
     window.clearTimeout(state.flashTimer);
     state.flashTimer = 0;
   }
-  element.classList.remove("is-flashing");
-  element.classList.add("has-outline");
+  state.flashing = false;
+  state.shown = true;
+  syncKeyOutline(letter);
 }
 
 function flashAndReleaseKeyOutline(letter) {
-  const element = outlineKeyByLetter.get(letter);
-  if (!element) return;
-
   const state = keyOutlineLetterState(letter);
   state.holds = Math.max(0, state.holds - 1);
   state.generation += 1;
@@ -3267,14 +2472,16 @@ function flashAndReleaseKeyOutline(letter) {
   const finish = () => {
     state.flashTimer = 0;
     if (generation !== state.generation) return;
-    element.classList.remove("is-flashing");
+    state.flashing = false;
     // The same key can hold more than one outline at once. It looks like one
     // outline and only disappears when the last one is released.
-    if (state.holds <= 0) element.classList.remove("has-outline");
+    if (state.holds <= 0) state.shown = false;
+    syncKeyOutline(letter);
   };
 
   const flashMs = Math.max(0, Number(CONFIG.keyOutlineFlashMs) || 0);
-  element.classList.add("is-flashing");
+  state.flashing = true;
+  syncKeyOutline(letter);
   if (flashMs <= 0) {
     finish();
     return;
@@ -3283,14 +2490,14 @@ function flashAndReleaseKeyOutline(letter) {
 }
 
 function clearAllKeyOutlineVisuals() {
-  keyOutlineStateByLetter.forEach((state) => {
+  keyOutlineStateByLetter.forEach((state, letter) => {
     if (state.flashTimer) window.clearTimeout(state.flashTimer);
     state.flashTimer = 0;
     state.holds = 0;
     state.generation += 1;
-  });
-  outlineKeys.forEach((element) => {
-    element.classList.remove("has-outline", "is-flashing");
+    state.shown = false;
+    state.flashing = false;
+    syncKeyOutline(letter);
   });
 }
 
@@ -3562,28 +2769,20 @@ function updateTargetHoverState(force = false) {
   if (!force && nextHovered === hoveredTargetLetter) return;
 
   if (hoveredTargetLetter) {
-    keyByLetter.get(hoveredTargetLetter)?.classList.remove("hover-target");
-    activeKeyByLetter.get(hoveredTargetLetter)?.classList.remove("hover-target");
+    renderer.setKeyState(hoveredTargetLetter, baseKeyStateOf(hoveredTargetLetter));
   }
 
   hoveredTargetLetter = nextHovered;
 
   if (hoveredTargetLetter) {
-    keyByLetter.get(hoveredTargetLetter)?.classList.add("hover-target");
-    activeKeyByLetter.get(hoveredTargetLetter)?.classList.add("hover-target");
+    renderer.setKeyState(hoveredTargetLetter, "hover");
   }
 }
 
 function scheduleTargetHoverUpdate(force = false) {
   if (force) hoverForcePending = true;
-  if (hoverFrameId) return;
-
-  hoverFrameId = window.requestAnimationFrame(() => {
-    hoverFrameId = 0;
-    const shouldForce = hoverForcePending;
-    hoverForcePending = false;
-    updateTargetHoverState(shouldForce);
-  });
+  hoverPending = true;
+  requestFrame();
 }
 
 // ------------------------------------------------------------
@@ -3761,9 +2960,7 @@ function playAimLineTicks() {
 // The keyboard, active-key overlay, and enclosure all inherit
 // this exact transform instead of each calculating their own camera perspective.
 function applyView() {
-  const transform = `rotateX(${-cameraPitch}deg) rotateY(${cameraYaw}deg)`;
-  world.style.transform = transform;
-  environmentWorld.style.transform = transform;
+  renderer.setCamera(cameraYaw, cameraPitch);
   scheduleTargetHoverUpdate();
 }
 
@@ -3780,17 +2977,15 @@ function aimLerpFactor(deltaMs) {
 }
 
 function stopAimLerpLoop() {
-  if (aimLerpFrameId) {
-    window.cancelAnimationFrame(aimLerpFrameId);
-    aimLerpFrameId = 0;
-  }
+  aimLerpActive = false;
   lastAimLerpTime = 0;
 }
 
 function updateAimLerp(timestamp) {
-  aimLerpFrameId = 0;
+  if (!aimLerpActive) return;
 
   if (!CONFIG.aimLerpEnabled) {
+    aimLerpActive = false;
     lastAimLerpTime = 0;
     return;
   }
@@ -3811,19 +3006,20 @@ function updateAimLerp(timestamp) {
     cameraPitch = targetCameraPitch;
     applyView();
     sampleRenderedAim(timestamp);
+    aimLerpActive = false;
     lastAimLerpTime = 0;
     return;
   }
 
   applyView();
   sampleRenderedAim(timestamp);
-  aimLerpFrameId = window.requestAnimationFrame(updateAimLerp);
 }
 
 function ensureAimLerpLoop() {
-  if (!CONFIG.aimLerpEnabled || aimLerpFrameId) return;
+  if (!CONFIG.aimLerpEnabled || aimLerpActive) return;
   lastAimLerpTime = 0;
-  aimLerpFrameId = window.requestAnimationFrame(updateAimLerp);
+  aimLerpActive = true;
+  requestFrame();
 }
 
 function setAimTyperAimLerp(enabled) {
@@ -3860,20 +3056,6 @@ function setAimTyperAimLerp(enabled) {
 
 window.setAimTyperAimLerp = setAimTyperAimLerp;
 
-function copyWarpToOverlays(letter, z, pitch, yaw) {
-  const overlayKeys = [
-    activeKeyByLetter.get(letter),
-    outlineKeyByLetter.get(letter)
-  ];
-
-  overlayKeys.forEach((overlayKey) => {
-    if (!overlayKey) return;
-    overlayKey.style.setProperty("--warp-z", `${z}px`);
-    overlayKey.style.setProperty("--warp-pitch", `${pitch}deg`);
-    overlayKey.style.setProperty("--warp-yaw", `${yaw}deg`);
-  });
-}
-
 // Key geometry comes from CONFIG and the viewport (computeKeyLayout), never from
 // measuring the page. The CSS still receives the same warp values as custom properties.
 function warpKeys() {
@@ -3881,36 +3063,28 @@ function warpKeys() {
   // and recompute on the next resize.
   if (!(window.innerWidth > 0)) return;
 
-  const layout = computeKeyLayout(window.innerWidth).keys;
+  const computed = computeKeyLayout(window.innerWidth);
+  const layout = computed.keys;
 
-  letterKeys.forEach((key) => {
-    const letter = key.dataset.key;
+  KEY_LETTERS.forEach((letter) => {
     const geometry = layout.get(letter);
     if (!geometry) return;
-
     keyGeometryByLetter.set(letter, geometry);
-
-    key.style.setProperty("--warp-z", `${geometry.warpZ}px`);
-    key.style.setProperty("--warp-pitch", `${geometry.pitch}deg`);
-    key.style.setProperty("--warp-yaw", `${geometry.yaw}deg`);
-
-    copyWarpToOverlays(letter, geometry.warpZ, geometry.pitch, geometry.yaw);
   });
+  renderer.setLayout(keyGeometryByLetter, computed);
 
   // Restore the current active/preview states using the freshly calculated
   // local normals.
   keyPopStates.forEach((state) => { state.settled = false; });
   updateKeyDimming();
-  layoutBakedLinePlane();
 }
 
 function applyConfig() {
-  const root = document.documentElement;
   const nextWordBankingEnabled = Boolean(CONFIG.wordBankingEnabled);
 
   // CONFIG owns the resting score position/brightness. Cancel any in-flight
   // bank beat so reapplication cannot leave stale animated values behind.
-  resetScoreBankBeatVisual(true);
+  renderer.resetScoreBeat(true);
 
   if (appliedWordBankingEnabled && !nextWordBankingEnabled) {
     finishAllWordBankTransfersImmediately();
@@ -3947,81 +3121,8 @@ function applyConfig() {
   }
   appliedPerfectWordStacking = nextPerfectWordStacking;
 
-  root.style.setProperty("--perspective", `${CONFIG.perspective}px`);
-  root.style.setProperty("--camera-z", `${CONFIG.perspective}px`);
-
-  root.style.setProperty("--font-family", cssFontFamily(CONFIG.fontFamily));
-  root.style.setProperty("--score-font-family", cssFontFamily(CONFIG.scoreFontFamily));
-
-  root.style.setProperty("--inactive-key-color", validHexColor(CONFIG.inactiveKeyColor, "#0d0d0d"));
-  root.style.setProperty("--future-key-color", validHexColor(CONFIG.futureKeyColor, "#404040"));
-  root.style.setProperty("--target-key-color", validHexColor(CONFIG.targetKeyColor, "#999999"));
-  root.style.setProperty("--hover-key-color", validHexColor(CONFIG.hoverKeyColor, "#ffffff"));
-  root.style.setProperty("--hit-key-color", validHexColor(CONFIG.hitKeyColor, "#0066ff"));
-  root.style.setProperty("--inactive-key-text-color", validHexColor(CONFIG.inactiveKeyTextColor, "#666666"));
-  root.style.setProperty("--future-key-text-color", validHexColor(CONFIG.futureKeyTextColor, "#ffffff"));
-  root.style.setProperty("--target-key-text-color", validHexColor(CONFIG.targetKeyTextColor, "#ffffff"));
-  root.style.setProperty("--hover-key-text-color", validHexColor(CONFIG.hoverKeyTextColor, "#000000"));
-  root.style.setProperty("--hit-key-text-color", validHexColor(CONFIG.hitKeyTextColor, "#ffffff"));
-
-  root.style.setProperty("--straight-line-color", validHexColor(CONFIG.straightLineColor, "#ffffff"));
-  root.style.setProperty("--straight-line-broken-color", validHexColor(CONFIG.straightLineBrokenColor, "#555555"));
-  root.style.setProperty(
-    "--straight-line-thickness",
-    `${Math.max(0.25, Number(CONFIG.straightLineThickness) || 1)}px`
-  );
-  root.style.setProperty(
-    "--straight-line-opacity",
-    String(clamp(CONFIG.straightLineOpacity, 0, 1))
-  );
-  root.style.setProperty(
-    "--key-outline-flash-opacity",
-    String(clamp(CONFIG.keyOutlineFlashOpacity, 0, 1))
-  );
-  root.style.setProperty(
-    "--straight-line-fade-duration",
-    `${Math.max(0, Number(CONFIG.straightLineFadeDuration) || 0)}s`
-  );
-
-  root.style.setProperty("--score-color", validHexColor(CONFIG.scoreColor, "#ffffff"));
-  root.style.setProperty("--score-font-size", `${Math.max(1, Number(CONFIG.scoreFontSize) || 32)}px`);
-  root.style.setProperty("--score-offset-x", `${Number(CONFIG.scoreOffsetX) || 0}px`);
-  root.style.setProperty("--score-offset-y", `${Number(CONFIG.scoreOffsetY) || 0}px`);
-  root.style.setProperty("--score-offset-z", `${Number(CONFIG.scoreOffsetZ) || 0}px`);
-  root.style.setProperty("--bank-rows-font-size", `${Math.max(1, Number(CONFIG.bankRowsFontSize) || 18)}px`);
-  root.style.setProperty("--bank-rows-gap", `${Number(CONFIG.bankRowsGap) || 0}px`);
-  root.style.setProperty("--bank-rows-opacity", String(clamp(Number(CONFIG.bankRowsOpacity) || 0, 0, 1)));
-  root.style.setProperty(
-    "--score-bank-origin-x",
-    `${Number(CONFIG.scoreBankBeatOriginX) || 0}px`
-  );
-  root.style.setProperty(
-    "--score-bank-origin-y",
-    `${Number(CONFIG.scoreBankBeatOriginY) || 0}px`
-  );
-  root.style.setProperty(
-    "--score-brightness",
-    String(clamp(CONFIG.scoreBrightness, 0, 1))
-  );
-
-  root.style.setProperty(
-    "--environment-opacity",
-    String(clamp(CONFIG.environmentOpacity, 0, 1))
-  );
-  root.style.setProperty(
-    "--environment-major-opacity",
-    String(clamp(CONFIG.environmentMajorOpacity, 0, 1))
-  );
-  root.style.setProperty(
-    "--environment-line-thickness",
-    `${Math.max(0.25, Number(CONFIG.environmentLineThickness) || 1)}px`
-  );
-  root.style.setProperty(
-    "--environment-box-grid-size",
-    `${positiveNumber(CONFIG.environmentBoxGridSize, 160, 16)}px`
-  );
-
-  buildEnvironment();
+  renderer.applyConfig();
+  renderer.rebuildEnvironment();
   updateScoreDisplay();
   applyFlickDebugConfig();
   ensureStraightLineArcGroupPool();
@@ -4172,6 +3273,57 @@ function fireAtCrosshair() {
   }
 }
 
+// ------------------------------------------------------------
+// The frame loop (plan 034, section 9.1). One requestAnimationFrame callback runs every per-frame
+// part, in this order: 1 aim smoothing, 2 word bank transfers and drains, 3 pop animation,
+// 4 hover state, 5 draw (only when something changed). A part that still has work keeps the loop
+// going; when nothing does, no frame is requested.
+// ------------------------------------------------------------
+let frameRequestId = 0;
+let frameRunning = false;
+
+function requestFrame() {
+  if (frameRunning || frameRequestId) return;
+  frameRequestId = window.requestAnimationFrame(runFrame);
+}
+
+function runFrame(timestamp) {
+  frameRequestId = 0;
+  frameRunning = true;
+  const generation = wordBankTransferGeneration;
+
+  // 1. Aim smoothing (the body of updateAimLerp, including sampleRenderedAim).
+  if (aimLerpActive) {
+    updateAimLerp(timestamp);
+  }
+
+  // 2. Word bank transfers and drains (the body of updateWordBankTransfers).
+  if ((wordBankTransfers.length > 0 || scoreDrains.length > 0) && generation === wordBankTransferGeneration) {
+    updateWordBankTransfers(timestamp);
+  }
+
+  // 3. Pop animation.
+  renderKeyPops();
+
+  // 4. Hover state.
+  if (hoverPending) {
+    hoverPending = false;
+    const shouldForce = hoverForcePending;
+    hoverForcePending = false;
+    updateTargetHoverState(shouldForce);
+  }
+
+  frameRunning = false;
+
+  // Only work that is still going asks for the next frame.
+  if (aimLerpActive || wordBankTransfers.length > 0 || scoreDrains.length > 0 || keyPopsMoving() || hoverPending) {
+    requestFrame();
+  }
+
+  // 5. Draw. The WebGL renderer draws only when a setter has marked it dirty.
+  renderer.draw();
+}
+
 // Mouse-look only. Physical keyboard input is intentionally unused.
 document.addEventListener("mousemove", (event) => {
   if (document.pointerLockElement !== scene) return;
@@ -4214,9 +3366,12 @@ document.addEventListener("mousemove", (event) => {
   targetCameraPitch = cameraPitch;
   applyView();
   sampleRenderedAim();
+  requestFrame();
 });
 
 document.addEventListener("mousedown", (event) => {
+  // Without WebGL2 there is no game to play: the page only shows the message.
+  if (renderer.kind !== "webgl") return;
   event.preventDefault();
   ensureAudio();
 
