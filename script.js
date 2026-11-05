@@ -104,8 +104,13 @@ const CONFIG = {
   bankRowsOpacity: 0.85,     // 0-1.
   bankRowsGap: 4,            // px between stacked row pairs.
   bankRowsOffsetY: 10,        // px. Moves the newest equation row down (positive) or up (negative).
+  bankRowsPieceGap: 6,       // px. Space between each pair of neighboring pieces of the equation (base | × | mult | = | worth).
+  bankRowsBaseSlotChars: 6,  // width of the base slot, in digit-widths (the advance of the 0 glyph at the row size).
+  bankRowsMultSlotChars: 4,  // width of the multiplier slot, in digit-widths.
+  bankRowsWorthSlotChars: 6, // width of the worth slot, in digit-widths.
   bankRowsDecimals: 1,       // decimals shown in the equation and stack rows.
   bankDrainRate: 40,         // points per second each worth pool drains into the overall total. 0 = instant.
+  bankDrainPauseDuration: 0.5, // seconds. The pause after each worth pulse before its pool drains again. 0 = no pause.
   bankRowPulseScale: 1.35,       // multiplier. Peak scale of the multiplier and worth pulses in the equation row.
   bankRowPulseInDuration: 0.08,  // seconds. Ease-out up to the row pulse's peak.
   bankRowPulseOutDuration: 0.3,  // seconds. Ease back to rest after the row pulse's peak.
@@ -2113,12 +2118,15 @@ function computeWordBankTransferScoreOverride() {
 
 // Moves part of a batch's worth pool into the overall number. Uses performance.now(), not the frame timestamp.
 function drainBankPool(batch, now) {
-  const dtMs = Math.max(0, now - batch.lastDrainTime);
+  // A worth pulse starts a pause (see startBankDrainPause). Time inside the pause is never counted.
+  const holdUntil = batch.drainHoldUntil || 0;
+  const dtMs = Math.max(0, now - Math.max(batch.lastDrainTime, holdUntil));
   batch.lastDrainTime = now;
   if (batch.pool <= 0) {
     batch.pool = 0;
     return;
   }
+  if (now < holdUntil) return;
 
   const rate = Number(CONFIG.bankDrainRate);
   // A rate of 0 (or an invalid one) drains the whole pool at once.
@@ -2169,6 +2177,12 @@ function setBankRowPart(rows, key, text) {
 function pulseBankRowWorth(batch) {
   if (!batch || !batch.rows) return;
   renderer.pulseRowPart(batch.rows.handle, "worth");
+}
+
+// After each worth pulse, this pool waits bankDrainPauseDuration seconds before it drains again.
+function startBankDrainPause(batch) {
+  const pauseMs = Math.max(0, Number(CONFIG.bankDrainPauseDuration) || 0) * 1000;
+  batch.drainHoldUntil = performance.now() + pauseMs;
 }
 
 // Runs every frame: only sets text, and only when it changed.
@@ -2226,10 +2240,13 @@ function triggerNewlyCompletedAimLineBeats(batch, previousConsumedDegrees) {
 
     if (previous < endDegrees - epsilon && current >= endDegrees - epsilon) {
       entry.bankBeatTriggered = true;
+      // Settle the drain up to this line end first, so the drain before it is counted and nothing moves into the pause.
+      drainBankPool(batch, performance.now());
       const linePoints = Math.max(0, Number(entry.points) || 0);
       batch.pool += linePoints;
       batch.pooledLinePoints += linePoints;
       pulseBankRowWorth(batch);
+      startBankDrainPause(batch);
     }
   });
 }
@@ -2688,6 +2705,7 @@ function beginCompletedWordBankTransfer() {
     drained: 0,
     pooledLinePoints: 0,
     lastDrainTime: now,
+    drainHoldUntil: 0,
     rows: null
   };
   batch.rows = createBankRowsForBatch();

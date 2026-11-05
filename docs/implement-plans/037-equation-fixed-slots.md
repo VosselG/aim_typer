@@ -122,3 +122,15 @@ Set `version` to `0.17.0`.
 3. Set `bankRowsBaseSlotChars` to 2, so the base text is wider than its slot. The slot grows once, the row grows symmetrically from its center, and the text is not clipped or overlapping. As the base resets to a short number, the row must not shrink back.
 4. Run the golden replays in `tools/replay/`. Scoring has not changed, so they should still match.
 5. Shut down any test server and browser tab after testing, and confirm no listeners remain.
+
+## Verification
+
+Version `0.17.0`. Measured in Firefox only (run.ps1, temporary profile, explicit `-Harness`). Chromium was not tested.
+
+- **Fixed positions (default config, 3 lines, multiplier changing):** over 1258 frames, the two separators, the multiplier's centre and the worth's right edge do not move (range 0 px). The base's right edge is fixed too.
+- **Gap:** the space from the base's right edge to ` × ` equals `bankRowsPieceGap` exactly: 6 at the default, 30 at 30, 0 at 0. Changing the gap moves the base's right edge by −60 px going from 0 to 30 (twice the gap change), which is consistent with the row staying centred on the score.
+- **Growth from the centre (`bankRowsBaseSlotChars: 2`):** the base slot grew once. The separators, the multiplier's centre and the worth's right edge each moved once by 5.4 px (half the growth), and no value went back when the base reset to a shorter number (two distinct positions only).
+- **Golden replays:** all five byte-identical to the golden files (`cmp`).
+- **Cleanup:** no `firefox.exe` with `aim_typer_033` in its command line, temp profile gone, nothing listening on 8765–8767.
+
+Not verified here: how the row looks on screen, and Chromium.

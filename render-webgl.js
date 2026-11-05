@@ -318,11 +318,11 @@ function webglBuildRoom() {
   for (const y of [-hh, hh]) {
     for (let c = 1; c < cols(width); c += 1) {
       const x = -hw + c * cell;
-      webglPushLine(out, at(x, y, -hd), at(x, y, hd), Z, o.thickness / 2, o.opacity);
+      webglPushLine(out, at(x, y, -hd), at(x, y, hd), X, o.thickness / 2, o.opacity);
     }
     for (let r = 1; r < cols(depth); r += 1) {
       const z = -hd + r * cell;
-      webglPushLine(out, at(-hw, y, z), at(hw, y, z), X, o.thickness / 2, o.opacity);
+      webglPushLine(out, at(-hw, y, z), at(hw, y, z), Z, o.thickness / 2, o.opacity);
     }
   }
   // The twelve box edges, each once.
@@ -1513,25 +1513,41 @@ function createWebglRenderer() {
       const rowTop = top - k * (lineH + gap);
       const eqY = rowTop - 1.5 * lineH + (Number(CONFIG.bankRowsOffsetY) || 0);
       const wBase = measureRun(p.base, atlas, rowSize);
-      // The slot is as wide as the base's final text. The base is drawn right-aligned in it, so the digits next to " × " stay put while the base counts up. With no baseFull, the slot is the base itself.
-      const wSlot = measureRun(p.baseFull || p.base, atlas, rowSize);
       const wMult = measureRun(p.mult, atlas, rowSize);
       const wWorth = measureRun(p.worth, atlas, rowSize);
-      // The worth slot only grows while the pair exists, so the row does not shift as the worth counts down.
-      pair.worthSlotW = Math.max(pair.worthSlotW, wWorth);
       const wSep1 = measureRun(" × ", atlas, rowSize);
       const wSep2 = measureRun(" = ", atlas, rowSize);
-      let x = cx - (wSlot + wSep1 + wMult + wSep2 + pair.worthSlotW) / 2;
-      const baseX = x + wSlot - wBase;
+      // Fixed slots (plan 037). A slot is its configured width in digit-widths. It grows only when a text is wider
+      // than that piece has ever been for this pair, and never shrinks, so the row does not move back and forth.
+      const zeroAdv = measureRun("0", atlas, rowSize);
+      const pieceGap = Math.max(0, Number(CONFIG.bankRowsPieceGap) || 0);
+      pair.maxW.base = Math.max(pair.maxW.base, wBase);
+      pair.maxW.mult = Math.max(pair.maxW.mult, wMult);
+      pair.maxW.worth = Math.max(pair.maxW.worth, wWorth);
+      const slotBase = Math.max(Math.max(0, Number(CONFIG.bankRowsBaseSlotChars) || 0) * zeroAdv, pair.maxW.base);
+      const slotMult = Math.max(Math.max(0, Number(CONFIG.bankRowsMultSlotChars) || 0) * zeroAdv, pair.maxW.mult);
+      const slotWorth = Math.max(Math.max(0, Number(CONFIG.bankRowsWorthSlotChars) || 0) * zeroAdv, pair.maxW.worth);
+      // The row is centered on cx. A grown slot pushes the pieces on either side out by half its growth.
+      const total = slotBase + pieceGap + wSep1 + pieceGap + slotMult + pieceGap + wSep2 + pieceGap + slotWorth;
+      const x0 = cx - total / 2;
+      // Base: right-aligned in its slot.
+      const baseX = x0 + slotBase - wBase;
       writeRun(p.base, baseX, eqY, cz, rowSize, 1, baseX, eqY, rowR, rowG, rowB, rowAlpha, atlas);
-      x += wSlot;
-      x += writeRun(" × ", x, eqY, cz, rowSize, 1, x, eqY, rowR, rowG, rowB, rowAlpha, atlas);
+      // ×
+      const sep1X = x0 + slotBase + pieceGap;
+      writeRun(" × ", sep1X, eqY, cz, rowSize, 1, sep1X, eqY, rowR, rowG, rowB, rowAlpha, atlas);
+      // Multiplier: centered in its slot. Its pulse scales about its own text center.
+      const multStart = sep1X + wSep1 + pieceGap;
+      const multX = multStart + (slotMult - wMult) / 2;
       const multScale = pulseScaleAt(q.mult, now);
       if (pulseRunning(q.mult, now)) animating = true;
-      x += writeRun(p.mult, x, eqY, cz, rowSize, multScale, x + wMult / 2, eqY, rowR, rowG, rowB, rowAlpha, atlas);
-      x += writeRun(" = ", x, eqY, cz, rowSize, 1, x, eqY, rowR, rowG, rowB, rowAlpha, atlas);
-      // The worth is right-aligned in its slot. Its pulse scales about its own center.
-      const worthX = x + pair.worthSlotW - wWorth;
+      writeRun(p.mult, multX, eqY, cz, rowSize, multScale, multX + wMult / 2, eqY, rowR, rowG, rowB, rowAlpha, atlas);
+      // =
+      const sep2X = multStart + slotMult + pieceGap;
+      writeRun(" = ", sep2X, eqY, cz, rowSize, 1, sep2X, eqY, rowR, rowG, rowB, rowAlpha, atlas);
+      // Worth: right-aligned in its slot. Its pulse scales about its own text center.
+      const worthStart = sep2X + wSep2 + pieceGap;
+      const worthX = worthStart + slotWorth - wWorth;
       const worthScale = pulseScaleAt(q.worth, now);
       if (pulseRunning(q.worth, now)) animating = true;
       writeRun(p.worth, worthX, eqY, cz, rowSize, worthScale, worthX + wWorth / 2, eqY, rowR, rowG, rowB, rowAlpha, atlas);
@@ -2000,7 +2016,7 @@ function createWebglRenderer() {
       const handle = {
         parts: { base: "", baseFull: "", mult: "", worth: "" },
         pulses: { base: null, mult: null, worth: null },
-        worthSlotW: 0
+        maxW: { base: 0, mult: 0, worth: 0 }
       };
       scoreRowPairs.unshift(handle);
       scoreDirty = true;

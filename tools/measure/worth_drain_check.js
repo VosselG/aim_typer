@@ -125,8 +125,11 @@
       // Drain slope: display rises by exactly what leaves the pools. Stretches with no line end and pool > 0.
       const slopes = [];
       let runStart = -1;
+      // Plan 038: the pool waits bankDrainPauseDuration after each line end. Frames inside that pause are not draining.
+      const pauseMs = Math.max(0, Number(CONFIG.bankDrainPauseDuration) || 0) * 1000;
+      const inPause = (k) => lineEnds.some((e) => samples[k].now >= samples[e].now && samples[k].now < samples[e].now + pauseMs);
       for (let i = 1; i <= samples.length; i += 1) {
-        const inStretch = i < samples.length && !lineEnds.includes(i) && samples[i].pool > 0 && samples[i - 1].pool > 0;
+        const inStretch = i < samples.length && !lineEnds.includes(i) && samples[i].pool > 0 && samples[i - 1].pool > 0 && !inPause(i) && !inPause(i - 1);
         if (inStretch && runStart < 0) runStart = i - 1;
         if (!inStretch && runStart >= 0) {
           const a = samples[runStart], b = samples[i - 1];
