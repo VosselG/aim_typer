@@ -287,6 +287,18 @@ AIM LINE TICK SOUND
 - Sound never affects scoring, gate decisions, line state, or timing, and carries no judgement.
 - `soundEnabled`, `soundVolume`, `soundTickSpacingDegrees`, `soundTickPitchHz`, `soundTickPitchVariation`, `soundTickDecayMs`, `soundTickMinGapMs`, `soundTickMinSpeedDegPerSec`, and `soundTickSpeedSmoothingMs` are CONFIG values and are read at tick time.
 
+ORCHESTRA HIT ON WORTH PULSE
+----------------------------
+- Each worth pulse plays one orchestra hit from `assets/audio/orch-hit-worth-pulse.mp3`. The same mp3 is carried as base64 in `assets/audio/orch-hit-worth-pulse.js` (`window.ORCH_HIT_MP3_BASE64`), loaded with a script tag so it works from `file://` as well as over HTTP. If the mp3 changes, regenerate the .js file from it.
+- The rise is a phase-vocoder pitch shift (`orchHitShiftChannel`) that keeps the length of the hit: a lower or higher hit lasts as long as the original. Each pitch is rendered once and cached.
+- The hit is loaded and its pitches are prepared during the loading screen at page load; the player's first click starts the audio, but nothing is rendered then.
+- Within one chain (all word transfers and drains that are eaten together), the first hit plays at `orchHitStartSemitones` relative to the file's own pitch, and each pulse goes `orchHitStepSemitones` higher than the last, rising at most `orchHitMaxSemitones` above the start, The pitch resets to the start when no word transfer or drain is left.
+- The hit plays only on the worth pulse, never on outline points, batch completion, or the drain end.
+- Values: `orchHitStartSemitones`, `orchHitStepSemitones`, `orchHitMaxSemitones`, `orchHitVolume`, `orchHitMinGapSeconds`. The master `soundEnabled` also controls the hit.
+- A worth pulse that comes less than `orchHitMinGapSeconds` (default 0.25 s) after the last audible hit plays no sound. The gap is measured from the last hit that played. The pulse itself (worth, glow, font, tilt, pool, drain) is unchanged, and the pitch still rises by one step for every worth pulse in the chain, including silent ones.
+- If the file cannot be loaded, the hit is silent and the game runs unchanged.
+- The hit reads game state only. It never affects scoring, banking, or timing.
+
 WORD-LEVEL BANKING / PERSISTENT SUCCESSFUL AIM LINES
 -----------------------------------------------------
 - `wordBankingEnabled` controls word-level banking and defaults to `true`.
@@ -435,13 +447,22 @@ BANK ROWS
 - Each active stack gets its own row and its own pool; newer stacks sit nearest the score and older ones one row higher. Every pool drains at `bankDrainRate` by itself, all into the one overall number.
 - The rows are display only. They never change how points are earned, multiplied, locked, or banked.
 - The equation row is `base × multiplier = worth`. The multiplier pulses only when its value changes (not on first appearance). The worth pulses each time the eating reaches the end of a line. A draining stack keeps its last equation visible until the drain ends.
+- The base and the worth in the equation row are shown as whole numbers (`bankRowsDecimals`, default 0). The underlying values keep full precision. The multiplier keeps two decimals. The overall number is whole.
 - The base in the equation row counts up from 0 to the line's full base points in step with that line's eating (the fraction of the line eaten), and resets to 0 when the next line begins to be eaten. The worth and the multiplier show their full values for the whole line. The last line's full base stays on screen while the stack drains. Display only: it never changes how points are earned, multiplied, locked or banked.
 - The base is drawn right-aligned inside a slot set by `bankRowsBaseSlotChars`. The slot grows only when the base text is wider than it has been for that row, and the row grows from its horizontal center.
 - The worth is drawn right-aligned inside a slot set by `bankRowsWorthSlotChars`, with the same grow-only rule: the slot grows only when the worth text is wider than it has been for that row, and the row grows from its horizontal center.
 - The multiplier is centered in a slot set by `bankRowsMultSlotChars`. The four gaps between the pieces of the equation use `bankRowsPieceGap`. The whole equation is centered on the score and does not move while its numbers change, except when a slot grows, in which case it grows from its center.
 - Row pulses use `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration`, and restart rather than stack. They touch only the multiplier or worth span, never the container, or the overall number.
 - The worth pulse also glows: its color goes to `bankRowPulseFlashColor` (default #ffffff, white) at the peak and fades back to the row color over `bankRowPulseFlashFadeDuration` (default 0.5 s), starting at the peak. The multiplier pulse does not glow.
-- `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsOffsetY`, `bankRowsDecimals`, `bankDrainRate`, `bankRowPulseScale`, `bankRowPulseInDuration`, `bankRowPulseOutDuration`, `bankRowPulseFlashColor` and `bankRowPulseFlashFadeDuration` are CONFIG values.
+- The worth pulse also switches font and tilts. For `bankRowPulseStyleDuration` (default 0.5 s) after each worth pulse, the worth is drawn in `bankRowPulseStyleFontFamily` (default Bowlby One) and turned by a random angle whose size is between `bankRowPulseStyleTiltMinDegrees` (default 6°) and `bankRowPulseStyleTiltDegrees` (default 15°), in a direction that flips from the previous worth pulse with probability `bankRowPulseStyleTiltFlipChance` (default 0.7), chosen for each pulse. Both snap back when the window ends. The worth stays centered on its slot, and the row does not move. The base and the multiplier are not affected.
+- `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsOffsetY`, `bankRowsDecimals`, `bankDrainRate`, `bankRowPulseScale`, `bankRowPulseInDuration`, `bankRowPulseOutDuration`, `bankRowPulseFlashColor`, `bankRowPulseFlashFadeDuration`, `bankRowPulseStyleFontFamily`, `bankRowPulseStyleDuration`, `bankRowPulseStyleTiltDegrees`, `bankRowPulseStyleTiltMinDegrees` and `bankRowPulseStyleTiltFlipChance` are CONFIG values.
+
+LOADING SCREEN
+--------------
+- Every page load or refresh shows a full-page black screen with a thin white bar in the center. The bar fills in four steps: the renderer is built, the fonts are loaded and their atlases are built, the scene has been drawn with every pass for `loadingWarmupSeconds` (default 1 s), with the GPU finished, and the orchestra hit is decoded and its pitches are cached (or the sound is off or unavailable).
+- When all four steps are done, the screen fades out over `loadingFadeSeconds` (default 0.5 s) and is removed. If the steps are not done after `loadingTimeoutSeconds` (default 5 s), it fades out anyway.
+- While the screen is up, mouse input does not reach the game.
+- `loadingFadeSeconds`, `loadingTimeoutSeconds` and `loadingWarmupSeconds` are CONFIG values.
 
 WEBGL RENDERER
 --------------

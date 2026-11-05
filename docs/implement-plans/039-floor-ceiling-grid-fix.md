@@ -1,8 +1,8 @@
 # 039 — Restore the floor and ceiling grid lines of the box
 
 **Status:** approved, second pass done, ready for implementation. No code changed yet.
-**Current project version:** `0.18.0` (plan 038, worth drain pause, is in).
-**Implementation version:** `0.18.1` (patch: restores a lost visual, a fix and not a new feature).
+**Current project version:** `0.21.0` (read from `info.txt`). Implement this plan after plan 040, which takes the version to `0.22.0`.
+**Implementation version:** `0.22.1` (patch on top of plan 040: restores a lost visual, a fix and not a new feature).
 **Touches:** `render-webgl.js` (`webglBuildRoom()`, the box branch only), `info.txt` (version). No CONFIG change, no scoring code, no CSS.
 **Builds on:** plan 034 (WebGL migration, room built from CONFIG), the box grid rules in `docs/project_rules.txt` (the 3D environment enclosure section).
 
@@ -59,7 +59,7 @@ After the change, the floor and ceiling grids are drawn in the same plane positi
 
 ### 3.2 `info.txt`
 
-Set `version` to `0.18.1`.
+Set `version` to `0.22.1`.
 
 ---
 
@@ -75,10 +75,4 @@ No timing, benchmark, or before/after measurement is part of this plan. Do not a
 
 ## Verification
 
-Version `0.18.1`. Checked by reading the room geometry that `webglBuildRoom()` produces, in Firefox only (run.ps1, temporary profile, explicit `-Harness`), before and after the fix:
-
-- **Before:** 160 room quads, of which **56 have zero area**: the floor and ceiling grid lines, which draw nothing.
-- **After:** 160 room quads, **0 zero-area**. The floor and ceiling grid is 56 quads (14 lines along X and 14 along Z on each plane), the count expected from the box size and the shared cell size (160).
-- The wall grids and the twelve box edges are unchanged in count.
-
-Not verified: how the floor and ceiling look on screen, and Chromium. The plan's visual checks need a person to look at the screen.
+Not done yet. The checks in section 4 are run after the change is implemented. The plan's visual checks need a person to look at the screen.

@@ -30,6 +30,35 @@ body {
   cursor: none;
 }
 
+/* The loading screen (plan 047): a black page with a thin bar in the center, shown on every page load until the game is ready. */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
+}
+
+.loading-screen.is-done {
+  opacity: 0;
+}
+
+.loading-screen-bar {
+  width: 240px;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.loading-screen-fill {
+  height: 100%;
+  width: 0;
+  background: #ffffff;
+  transition: width 150ms linear;
+}
+
 .flick-debug-readout {
   position: fixed;
   top: 12px;

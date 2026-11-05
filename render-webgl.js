@@ -716,6 +716,8 @@ function createWebglRenderer() {
   let bw = 1, bh = 1, dpr = 1;
   let dirty = true;
   let lost = false;
+  // True only while warmUp() draws its invisible dummy frames (plan 048); lets the outline pass run with alpha 0.
+  let warmingUp = false;
 
   // ---- Aim lines (plan 034 step 6). A line is in exactly one state: none, frozen (committed, or waiting
   // to be eaten) or moving (being drawn, broken, or eaten). Each state has its own buffer. Both are
@@ -759,6 +761,9 @@ function createWebglRenderer() {
   let scoreCount = 0;                  // vertices in the score buffer
   let scoreWrite = 0;                  // float index while writing
   let scoreTex = null;                 // the atlas texture the score text uses
+  let scoreNormalCount = 0;            // vertices of the normal text: drawn with scoreTex (plan 042)
+  let scoreStyleCount = 0;             // vertices of the worth's street-font runs, after them in the buffer (plan 042)
+  let scoreStyleTex = null;            // the street font's atlas texture for those runs (plan 042)
   const dotCpu = new Float32Array(30); // a disc of 6 vertices: x y z, u v
   let dotVao = null, dotBuf = null, dotProg = null, uDotViewProj = null, uDotRgb = null;
   let dotCount = 0;
@@ -984,13 +989,24 @@ function createWebglRenderer() {
   }
 
   // Loads the font without blocking: draw with the fallback now, and rebuild when the face has loaded.
+  // Returns a promise that resolves when the loads are done (the loading bar waits on it, plan 046).
   function requestFontLoad() {
-    if (!document.fonts || typeof document.fonts.load !== "function") return;
+    if (!document.fonts || typeof document.fonts.load !== "function") return Promise.resolve();
     const family = CONFIG.fontFamily;
     const stack = cssFontFamily(family);
-    Promise.all([document.fonts.load(`400 ${WEBGL_ATLAS_SIZE_PX}px ${stack}`), document.fonts.load(`700 ${WEBGL_ATLAS_SIZE_PX}px ${stack}`)])
+    // The worth's style font (plan 041) loads with the game font, so its atlas is built from the loaded face.
+    const styleStack = cssFontFamily(CONFIG.bankRowPulseStyleFontFamily || CONFIG.fontFamily);
+    return Promise.all([
+      document.fonts.load(`400 ${WEBGL_ATLAS_SIZE_PX}px ${stack}`),
+      document.fonts.load(`700 ${WEBGL_ATLAS_SIZE_PX}px ${stack}`),
+      document.fonts.load(`400 ${WEBGL_ATLAS_SIZE_PX}px ${styleStack}`)
+    ])
       .then(() => {
         if (family === CONFIG.fontFamily) rebuildAtlases();
+        scoreDirty = true;
+        markDirty();
+        // Build the street atlas now, so the first worth pulse does not build it (plan 046).
+        atlasFor(CONFIG.bankRowPulseStyleFontFamily || CONFIG.fontFamily, 400);
       })
       .catch(() => {});
   }
@@ -1358,21 +1374,32 @@ function createWebglRenderer() {
 
   // One glyph quad: six vertices at scoreCpu[scoreWrite]. (x, y) is the center, hw and hh the half sizes.
   // Corners (x0,y0) (x1,y0) (x1,y1) (x0,y1) with the atlas uv of the glyph, as the letters are written.
-  function putGlyph(x, y, z, hw, hh, uv, i, r, g, b, a) {
+  // angle turns the quad about its own center (radians). At 0 the corners are the axis-aligned ones.
+  function putGlyph(x, y, z, hw, hh, uv, i, r, g, b, a, angle = 0) {
     const o = scoreWrite;
     const u0 = uv[i * 4], v0 = uv[i * 4 + 1], u1 = uv[i * 4 + 2], v1 = uv[i * 4 + 3];
-    const x0 = x - hw, x1 = x + hw, y0 = y - hh, y1 = y + hh;
-    scoreCpu[o] = x0; scoreCpu[o + 1] = y0; scoreCpu[o + 2] = z; scoreCpu[o + 3] = u0; scoreCpu[o + 4] = v0;
+    let x00, y00, x10, y10, x11, y11, x01, y01;
+    if (angle === 0) {
+      x00 = x - hw; y00 = y - hh; x10 = x + hw; y10 = y - hh;
+      x11 = x + hw; y11 = y + hh; x01 = x - hw; y01 = y + hh;
+    } else {
+      const cs = Math.cos(angle), sn = Math.sin(angle);
+      x00 = x - hw * cs + hh * sn; y00 = y - hw * sn - hh * cs;
+      x10 = x + hw * cs + hh * sn; y10 = y + hw * sn - hh * cs;
+      x11 = x + hw * cs - hh * sn; y11 = y + hw * sn + hh * cs;
+      x01 = x - hw * cs - hh * sn; y01 = y - hw * sn + hh * cs;
+    }
+    scoreCpu[o] = x00; scoreCpu[o + 1] = y00; scoreCpu[o + 2] = z; scoreCpu[o + 3] = u0; scoreCpu[o + 4] = v0;
     scoreCpu[o + 5] = r; scoreCpu[o + 6] = g; scoreCpu[o + 7] = b; scoreCpu[o + 8] = a;
-    scoreCpu[o + 9] = x1; scoreCpu[o + 10] = y0; scoreCpu[o + 11] = z; scoreCpu[o + 12] = u1; scoreCpu[o + 13] = v0;
+    scoreCpu[o + 9] = x10; scoreCpu[o + 10] = y10; scoreCpu[o + 11] = z; scoreCpu[o + 12] = u1; scoreCpu[o + 13] = v0;
     scoreCpu[o + 14] = r; scoreCpu[o + 15] = g; scoreCpu[o + 16] = b; scoreCpu[o + 17] = a;
-    scoreCpu[o + 18] = x1; scoreCpu[o + 19] = y1; scoreCpu[o + 20] = z; scoreCpu[o + 21] = u1; scoreCpu[o + 22] = v1;
+    scoreCpu[o + 18] = x11; scoreCpu[o + 19] = y11; scoreCpu[o + 20] = z; scoreCpu[o + 21] = u1; scoreCpu[o + 22] = v1;
     scoreCpu[o + 23] = r; scoreCpu[o + 24] = g; scoreCpu[o + 25] = b; scoreCpu[o + 26] = a;
-    scoreCpu[o + 27] = x0; scoreCpu[o + 28] = y0; scoreCpu[o + 29] = z; scoreCpu[o + 30] = u0; scoreCpu[o + 31] = v0;
+    scoreCpu[o + 27] = x00; scoreCpu[o + 28] = y00; scoreCpu[o + 29] = z; scoreCpu[o + 30] = u0; scoreCpu[o + 31] = v0;
     scoreCpu[o + 32] = r; scoreCpu[o + 33] = g; scoreCpu[o + 34] = b; scoreCpu[o + 35] = a;
-    scoreCpu[o + 36] = x1; scoreCpu[o + 37] = y1; scoreCpu[o + 38] = z; scoreCpu[o + 39] = u1; scoreCpu[o + 40] = v1;
+    scoreCpu[o + 36] = x11; scoreCpu[o + 37] = y11; scoreCpu[o + 38] = z; scoreCpu[o + 39] = u1; scoreCpu[o + 40] = v1;
     scoreCpu[o + 41] = r; scoreCpu[o + 42] = g; scoreCpu[o + 43] = b; scoreCpu[o + 44] = a;
-    scoreCpu[o + 45] = x0; scoreCpu[o + 46] = y1; scoreCpu[o + 47] = z; scoreCpu[o + 48] = u0; scoreCpu[o + 49] = v1;
+    scoreCpu[o + 45] = x01; scoreCpu[o + 46] = y01; scoreCpu[o + 47] = z; scoreCpu[o + 48] = u0; scoreCpu[o + 49] = v1;
     scoreCpu[o + 50] = r; scoreCpu[o + 51] = g; scoreCpu[o + 52] = b; scoreCpu[o + 53] = a;
     scoreWrite += 54;
   }
@@ -1387,22 +1414,32 @@ function createWebglRenderer() {
   }
 
   // Writes a run of glyphs from x, on the line centered at cy. `scale` is applied around (pivotX, pivotY)
-  // (a beat or a pulse). Returns the run's unscaled advance.
-  function writeRun(str, x, cy, z, size, scale, pivotX, pivotY, r, g, b, a, atlas) {
+  // (a beat or a pulse). angle (radians) turns the run about (pivotX, pivotY) and each glyph about its own center.
+  // Returns the run's unscaled advance.
+  function writeRun(str, x, cy, z, size, scale, pivotX, pivotY, r, g, b, a, atlas, angle = 0) {
     const metrics = atlas.metrics;
     const uv = atlas.uv;
     const s = size / WEBGL_ATLAS_SIZE_PX;
     const hh = (metrics.ascent + metrics.descent) * s / 2 * scale;
+    const turn = angle !== 0;
+    const cs = turn ? Math.cos(angle) : 1, sn = turn ? Math.sin(angle) : 0;
     let cursor = x;
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (let k = 0; k < str.length; k += 1) {
       const i = webglGlyphIndex(str.charAt(k));
       const adv = metrics.adv[i] * s;
       const gx = cursor + adv / 2;
-      const px = pivotX + scale * (gx - pivotX);
-      const py = pivotY + scale * (cy - pivotY);
+      let px, py;
+      if (turn) {
+        const dx = gx - pivotX, dy = cy - pivotY;
+        px = pivotX + scale * (dx * cs - dy * sn);
+        py = pivotY + scale * (dx * sn + dy * cs);
+      } else {
+        px = pivotX + scale * (gx - pivotX);
+        py = pivotY + scale * (cy - pivotY);
+      }
       const hw = adv / 2 * scale;
-      putGlyph(px, py, z, hw, hh, uv, i, r, g, b, a);
+      putGlyph(px, py, z, hw, hh, uv, i, r, g, b, a, angle);
       if (px - hw < minX) minX = px - hw;
       if (px + hw > maxX) maxX = px + hw;
       if (py - hh < minY) minY = py - hh;
@@ -1448,6 +1485,19 @@ function createWebglRenderer() {
     return 1 - cubicBezierEase(0.25, 0.1, 0.25, 1, (el - pulse.inMs) / pulse.fadeMs);
   }
 
+  // A private random generator for the worth's tilt (xorshift32), seeded once from the clock. It does not use
+  // Math.random, so the gameplay random stream and the replays are not changed. Returns a number in [0, 1).
+  let pulseTiltState = (Math.floor(performance.now() * 1000) | 0) || 0x9e3779b9;
+  let pulseTiltSign = 0; // the last worth pulse's direction: -1, +1, or 0 before the first worth pulse (plan 043)
+  function pulseTiltRandom() {
+    let x = pulseTiltState;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    pulseTiltState = x;
+    return (x >>> 0) / 4294967296;
+  }
+
   // Rebuilds the score number, the origin dot and the bank rows at time `now`. It runs when the text or a
   // beat or a pulse changed, and on every draw while a beat or a pulse runs. No allocation, no texture upload.
   function rebuildScore(now) {
@@ -1457,6 +1507,9 @@ function createWebglRenderer() {
     scoreTex = atlas.tex;
     if (!scoreVisible) {
       scoreCount = 0;
+      scoreNormalCount = 0;
+      scoreStyleCount = 0;
+      scoreStyleTex = null;
       dotCount = 0;
       scoreAnimating = false;
       return;
@@ -1575,8 +1628,47 @@ function createWebglRenderer() {
       const worthR = glowChannel(rowR, rowFlashRgb[0], worthGlow);
       const worthG = glowChannel(rowG, rowFlashRgb[1], worthGlow);
       const worthB = glowChannel(rowB, rowFlashRgb[2], worthGlow);
-      writeRun(p.worth, worthX, eqY, cz, rowSize, worthScale, worthX + wWorth / 2, eqY, worthR, worthG, worthB, rowAlpha, atlas);
+      // The worth's style window (plan 041): for bankRowPulseStyleDuration after each worth pulse, the worth is drawn
+      // in the street font and turned by its random tilt, centered on the normal worth's center. Its width never
+      // feeds the slot. Outside the window the draw is the normal one.
+      const worthPulse = q.worth;
+      const styleOn = Boolean(worthPulse) && worthPulse.styleMs > 0 && now - worthPulse.start < worthPulse.styleMs;
+      // The street-font worth is written after the normal text (plan 042), from pair.style, so it has its own texture.
+      const st = pair.style;
+      st.on = styleOn;
+      if (styleOn) {
+        animating = true; // keeps frames coming until the window ends, so the worth snaps back on time
+        const styleAtlas = atlasFor(CONFIG.bankRowPulseStyleFontFamily || CONFIG.fontFamily, 400);
+        const wStyle = measureRun(p.worth, styleAtlas, rowSize);
+        const styleCx = worthX + wWorth / 2;
+        st.x = styleCx - wStyle / 2;
+        st.y = eqY;
+        st.scale = worthScale;
+        st.pivotX = styleCx;
+        st.pivotY = eqY;
+        st.r = worthR;
+        st.g = worthG;
+        st.b = worthB;
+        st.a = rowAlpha;
+        st.atlas = styleAtlas;
+        st.angle = worthPulse.tiltRad;
+      } else {
+        writeRun(p.worth, worthX, eqY, cz, rowSize, worthScale, worthX + wWorth / 2, eqY, worthR, worthG, worthB, rowAlpha, atlas);
+      }
     }
+
+    // The street-font worths (plan 042): written after all the normal glyphs, so the normal range is first in the
+    // buffer and the street range follows it. Each run uses the same family, so one texture serves them all.
+    scoreNormalCount = scoreWrite / SCORE_FLOATS_PER_VERT;
+    scoreStyleTex = null;
+    for (let k = 0; k < scoreRowPairs.length; k += 1) {
+      const pair = scoreRowPairs[k];
+      const s = pair.style;
+      if (!s.on) continue;
+      writeRun(pair.parts.worth, s.x, s.y, cz, rowSize, s.scale, s.pivotX, s.pivotY, s.r, s.g, s.b, s.a, s.atlas, s.angle);
+      if (!scoreStyleTex) scoreStyleTex = s.atlas.tex;
+    }
+    scoreStyleCount = scoreWrite / SCORE_FLOATS_PER_VERT - scoreNormalCount;
 
     // The origin dot: a 7 px green disc at the origin (the CSS dot is 7 px wide, border-radius 50%).
     dotCount = 0;
@@ -1700,7 +1792,7 @@ function createWebglRenderer() {
     for (let i = 0; i < 26; i += 1) {
       if (outlineAlpha[i] > 0) { outlineShown = true; break; }
     }
-    if (layoutReady && outlineShown) {
+    if (layoutReady && (outlineShown || warmingUp)) {
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -1771,10 +1863,17 @@ function createWebglRenderer() {
         gl.useProgram(scoreProg);
         gl.uniformMatrix4fv(uScoreViewProj, false, viewMatrix);
         gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, scoreTex);
         gl.uniform1i(uScoreAtlas, 0);
         gl.bindVertexArray(scoreVao);
-        gl.drawArrays(gl.TRIANGLES, 0, scoreCount);
+        if (scoreNormalCount > 0) {
+          gl.bindTexture(gl.TEXTURE_2D, scoreTex);
+          gl.drawArrays(gl.TRIANGLES, 0, scoreNormalCount);
+        }
+        // The worth's street font (plan 042): its own atlas texture, for its own range of the buffer.
+        if (scoreStyleCount > 0 && scoreStyleTex) {
+          gl.bindTexture(gl.TEXTURE_2D, scoreStyleTex);
+          gl.drawArrays(gl.TRIANGLES, scoreNormalCount, scoreStyleCount);
+        }
       }
       if (dotCount > 0) {
         gl.useProgram(dotProg);
@@ -1809,7 +1908,7 @@ function createWebglRenderer() {
   updateScoreColors();
   rebuildAtlases();
   uploadRoom();
-  requestFontLoad();
+  const fontsReady = requestFontLoad();
 
   canvas.addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
@@ -1843,6 +1942,7 @@ function createWebglRenderer() {
     kind: "webgl",
     canvas,
     gl,
+    fontsReady,
 
     setCamera(yaw, pitch) {
       if (camYaw === yaw && camPitch === pitch) return;
@@ -2042,7 +2142,8 @@ function createWebglRenderer() {
       const handle = {
         parts: { base: "", baseFull: "", mult: "", worth: "" },
         pulses: { base: null, mult: null, worth: null },
-        maxW: { base: 0, mult: 0, worth: 0 }
+        maxW: { base: 0, mult: 0, worth: 0 },
+        style: { on: false, x: 0, y: 0, scale: 1, pivotX: 0, pivotY: 0, r: 0, g: 0, b: 0, a: 0, atlas: null, angle: 0 }
       };
       scoreRowPairs.unshift(handle);
       scoreDirty = true;
@@ -2067,15 +2168,34 @@ function createWebglRenderer() {
       const outMs = Math.max(0, Number(CONFIG.bankRowPulseOutDuration) || 0) * 1000;
       const glow = part === "worth";
       const fadeMs = glow ? Math.max(0, Number(CONFIG.bankRowPulseFlashFadeDuration) || 0) * 1000 : 0;
-      if (inMs + Math.max(outMs, fadeMs) <= 0) return;
+      // The worth also carries its style window (plan 041): the font swap and the random tilt for styleMs.
+      const styleMs = glow ? Math.max(0, Number(CONFIG.bankRowPulseStyleDuration) || 0) * 1000 : 0;
+      // The worth's tilt (plan 043): a magnitude between the minimum and the maximum, and a direction that flips
+      // from the previous worth pulse with bankRowPulseStyleTiltFlipChance. The two draws keep a fixed order.
+      let tiltRad = 0;
+      const tiltMax = glow ? clamp(Number(CONFIG.bankRowPulseStyleTiltDegrees) || 0, 0, 90) : 0;
+      if (tiltMax > 0) {
+        const tiltMin = clamp(Number(CONFIG.bankRowPulseStyleTiltMinDegrees) || 0, 0, tiltMax);
+        const flipRaw = Number(CONFIG.bankRowPulseStyleTiltFlipChance);
+        const flip = Number.isFinite(flipRaw) ? clamp(flipRaw, 0, 1) : 0.7;
+        const magnitude = tiltMin + pulseTiltRandom() * (tiltMax - tiltMin);
+        let sign;
+        if (pulseTiltSign === 0) sign = pulseTiltRandom() < 0.5 ? -1 : 1;
+        else sign = pulseTiltRandom() < flip ? -pulseTiltSign : pulseTiltSign;
+        pulseTiltSign = sign;
+        tiltRad = sign * magnitude * Math.PI / 180;
+      }
+      if (inMs + Math.max(outMs, fadeMs) <= 0 && styleMs <= 0) return;
       handle.pulses[part] = {
         start: performance.now(),
         inMs,
         outMs,
         fadeMs,
-        lifeMs: inMs + Math.max(outMs, fadeMs),
+        lifeMs: Math.max(inMs + Math.max(outMs, fadeMs), styleMs),
         peak: Math.max(0.01, Number(CONFIG.bankRowPulseScale) || 1),
-        glow
+        glow,
+        styleMs,
+        tiltRad
       };
       scoreDirty = true;
       markDirty();
@@ -2259,6 +2379,67 @@ function createWebglRenderer() {
         positions: Array.from(view.geom.subarray(0, view.quads * 18)),
         frozen: false
       };
+    },
+
+    // Post-load warm-up (plan 048). Draws the whole scene, including the passes the game skips at load (the outline
+    // and the aim lines), with invisible dummy data, for CONFIG.loadingWarmupSeconds, then reads one pixel so the
+    // CPU waits until the GPU has finished. Resolves when done.
+    warmUp() {
+      return new Promise((resolve) => {
+        if (lost) {
+          resolve();
+          return;
+        }
+        // Frame 1: a normal draw. It clears the pending rebuilds, so the dummy frames never meet one.
+        drawFrame();
+        const savedFrozenCount = lineFrozenCount;
+        const savedMovingCount = lineMovingCount;
+        const savedAlpha = outlineAlpha.slice();
+        const warmSeconds = Math.max(0, Number(CONFIG.loadingWarmupSeconds) || 0);
+        // One 6-vertex triangle: position 0, color 0, alpha 0, so it is invisible.
+        const dummy = new Float32Array(42);
+        const finish = () => {
+          lineFrozenCount = savedFrozenCount;
+          lineMovingCount = savedMovingCount;
+          outlineAlpha.set(savedAlpha);
+          // The next real draw writes the real data over the dummy bytes.
+          frozenDirty = true;
+          movingDirty = true;
+          outlineDirty = true;
+          markDirty();
+          // GPU sync: this read waits until the GPU has finished the queued work.
+          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+          resolve();
+        };
+        if (warmSeconds === 0) {
+          finish();
+          return;
+        }
+        let startedAt = null;
+        const dummyFrame = () => {
+          if (lost) {
+            finish();
+            return;
+          }
+          if (startedAt === null) startedAt = performance.now();
+          gl.bindBuffer(gl.ARRAY_BUFFER, lineFrozenBuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, dummy);
+          gl.bindBuffer(gl.ARRAY_BUFFER, lineMovingBuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, dummy);
+          lineFrozenCount = 6;
+          lineMovingCount = 6;
+          outlineAlpha.fill(0);
+          warmingUp = true;
+          drawFrame();
+          warmingUp = false;
+          if (performance.now() - startedAt >= warmSeconds * 1000) {
+            finish();
+            return;
+          }
+          requestAnimationFrame(dummyFrame);
+        };
+        requestAnimationFrame(dummyFrame);
+      });
     },
 
     // Draws only when something changed. A still screen draws nothing.
