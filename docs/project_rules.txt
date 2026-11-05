@@ -322,7 +322,7 @@ WORD BANK TRANSFER / AIM-LINE CONSUMPTION
 - Successful aim lines from one completed word consume sequentially in commit order, oldest to newest. Only one aim line in that completed-word batch is partially consuming at a time; newer aim lines remain fully visible at normal line brightness until their turn. Each aim line still consumes in its own original start-to-end direction.
 - Each committed successful aim line stores its exact full-precision `bankPoints` when clicked. Sequential score transfer uses those exact per-line values rather than deriving points from visual geometry.
 - Each transfer entry also stores its frozen aim-line angular length and cumulative consume-start distance. Batch progress is tracked as accumulated consumed angular distance, not normalized elapsed duration.
-- While a completed word or stack is being eaten, the overall score number holds still. A stack total (the points of its fully eaten lines plus its outline points credited so far) steps up in rows under the keyboard when the eating reaches the end of each line. When the last line is eaten, the stack total drains into the overall total at a fixed rate (`bankDrainRate`, see BANK ROWS). `bankedScore` accounting is unchanged: it still receives each batch's exact points once at completion and each outline's points when it flashes. The displayed overall number is `bankedScore` minus the points still held back for display.
+- While a completed word or stack is being eaten, each line's points are added to a worth pool when the eating reaches the end of that line, and the pool drains into the overall score number at a fixed rate (`bankDrainRate`, see BANK ROWS). The overall number therefore rises continuously while it drains and is not held still. `bankedScore` accounting is unchanged: it still receives each batch's exact points once at completion and each outline's points when it flashes. The displayed overall number is `bankedScore` minus the points that `bankedScore` holds but that have not yet left a pool.
 - Permanent `bankedScore` receives each batch's exact full-precision points once, only when that batch completes. Display rounding remains controlled by `scoreRounding`.
 - Multiple completed-word transfers may overlap. Their geometry groups and score contributions remain independently owned, and the displayed score must never move backward when a batch finishes.
 - Line-group capacity may grow on demand at discrete acquisition time when outgoing transfer geometry overlaps the next word. No DOM nodes may be created inside the transfer frame loop.
@@ -336,7 +336,7 @@ SCORE BANK COMPLETION BEAT
 --------------------------
 - The score counter is bold at all times (`font-weight: 700`); boldness is independent of banking animation state.
 - The score rests at 75% brightness by default via `scoreBrightness: 0.75`, while `scoreColor` remains the underlying configurable color.
-- The overall score number (and only it) pulses once when a stack's drain finishes, i.e. when the stack total has finished banking into it. The pulse is the flash/depth/scale animation applied to the number only, never to the rows or the score container.
+- The overall score number (and only it) pulses once when a stack's worth pool has finished draining into it. The pulse is the flash/depth/scale animation applied to the number only, never to the rows or the score container.
 - It no longer pulses at each aim line. The aim-line completion moments pulse the equation row's worth instead (see BANK ROWS).
 - The pulse flashes the number to `scoreBankFlashBrightness` (default 1.0 / 100%), moves it toward the player by `scoreBankBeatDepth` (default 10 px on positive world Z, via `translateZ`), and scales it up to `scoreBankBeatScale` (default 1.2).
 - The number's own flash is relative to the container's resting brightness, so its brightness peaks at `scoreBankFlashBrightness / scoreBrightness`. If `scoreBrightness` is 0 the flash is skipped.
@@ -422,20 +422,23 @@ CHAIN MULTIPLIER
 - The connector line from a held word into the next word's first key is committed before that word is confirmed, so it carries the pre-confirmation multiplier, the same as the held word's own lines. The next word's first-letter outline is created after the confirmation or reset, so it carries the new word's multiplier.
 - The immediate-banking mode (`wordBankingEnabled: false`) is never multiplied: the chain only exists while banking and stacking are on.
 - `chainMultiplierEnabled: false` turns the feature off completely: nothing is shown and no point is multiplied.
-- No multiplier is shown while words are typed or held. While a stack is eaten, each line's equation row shows its base points, its own multiplier and what it is worth, followed by the stack total; the multiplier belongs to the line, never to the sum. The overall total is never multiplied.
+- No multiplier is shown while words are typed or held. While a stack is eaten, each line's equation row shows its base points, its own multiplier and what it is worth; the multiplier belongs to the line, never to the worth pool. The overall total is never multiplied.
 - `chainMultiplierEnabled`, `chainMultiplierStep` are CONFIG values.
 
 BANK ROWS
 ---------
-- While a completed word or stack is eaten, two rows appear under the keyboard for that stack: an equation row (`base × multiplier = worth`, for the line being eaten) above a stack total row (the points of its fully eaten lines plus its outline points credited so far). The stack total holds still during a line and steps up by that line's worth when the eating reaches its end; outline points step it too. Each step pulses the stack total using the row pulse values. The last line's step pulses when the stack turns into a drain. The drain still counts down smoothly with no pulse.
-- Each active stack gets its own pair of rows; newer stacks sit nearest the score and older ones stack upward. Outline points add quietly into the stack total and never take over the equation row.
-- When the last line is eaten, the stack total drains into the overall total at a fixed rate of `bankDrainRate` points per second (linear, no easing), never longer than `bankDrainMaxDuration`, so a bigger stack takes proportionally longer. The pair is removed when the drain finishes.
+- While a completed word or stack is eaten, one row appears under the keyboard for that stack: the equation row `base × multiplier = worth`, for the line being eaten. There is no stack total row.
+- When the eating reaches the end of a line, the equation is calculated instantly (base × multiplier = the line's points) and that result is added instantly to worth, which pulses. Worth is a pool: it drains into the overall score number at a fixed rate of `bankDrainRate` points per second (linear, no cap), starting as soon as it holds something. It keeps draining while later lines are eaten, and later line results add to what is left. The draining never waits for the stack to finish.
+- Outline points are added quietly and instantly to the worth pool when their outline flashes (no pulse).
+- After the last line, the last equation (base and multiplier) stays on screen and worth keeps draining until it reaches zero. Then the row is removed and the overall number pulses once.
+- Each active stack gets its own row and its own pool; newer stacks sit nearest the score and older ones one row higher. Every pool drains at `bankDrainRate` by itself, all into the one overall number.
 - The rows are display only. They never change how points are earned, multiplied, locked, or banked.
 - The equation row is `base × multiplier = worth`. The multiplier pulses only when its value changes (not on first appearance). The worth pulses each time the eating reaches the end of a line. A draining stack keeps its last equation visible until the drain ends.
 - The base in the equation row counts up from 0 to the line's full base points in step with that line's eating (the fraction of the line eaten), and resets to 0 when the next line begins to be eaten. The worth and the multiplier show their full values for the whole line. The last line's full base stays on screen while the stack drains. Display only: it never changes how points are earned, multiplied, locked or banked.
 - The base number is drawn right-aligned inside a slot as wide as its final text, so the rest of the equation does not move while it counts.
-- Row pulses use `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration`, and restart rather than stack. They touch only the multiplier or worth span, never the stack row, the container, or the overall number.
-- `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsDecimals`, `bankDrainRate`, `bankDrainMaxDuration`, `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration` are CONFIG values.
+- The worth number is drawn right-aligned inside a slot that is as wide as the widest worth the row has shown, so the rest of the equation does not move while it counts down.
+- Row pulses use `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration`, and restart rather than stack. They touch only the multiplier or worth span, never the container, or the overall number.
+- `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsOffsetY`, `bankRowsDecimals`, `bankDrainRate`, `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration` are CONFIG values.
 
 WEBGL RENDERER
 --------------
@@ -450,7 +453,7 @@ WEBGL RENDERER
 - The score number, its beat, the bank rows, their pulses and the origin dot are drawn in WebGL, after the keys, letters and lines. Depth is tested and not written, so keys in front cover them.
 - The score number is bold, in scoreColor at scoreBrightness, centered at scoreOffsetX; its center y is worldHeight / 2 + scoreOffsetY + scoreFontSize / 2. scoreEnabled false hides the number, the rows and the dot.
 - The beat scales the number about its origin (scoreBankBeatOriginX/Y), moves it in z by scoreBankBeatDepth, and brightens it by the number's own peak (scoreBankFlashBrightness / scoreBrightness). The out leg uses ease-out over scoreBankBeatInDuration and the back leg uses ease over scoreBankBeatOutDuration. A new beat restarts from rest. The rows are not affected by the beat.
-- Bank rows: each pair is the equation (base × mult = worth) above the stack. The newest pair is nearest the score, with bankRowsGap between pairs. Each row is centered on scoreOffsetX. Row color is scoreColor at scoreBrightness, with bankRowsOpacity.
+- Bank rows: each stack has one row, the equation (base × mult = worth). The newest row is nearest the score, with bankRowsGap between rows. Each row is centered on scoreOffsetX. Row color is scoreColor at scoreBrightness, with bankRowsOpacity.
 - Row pulses scale one part about its own center (bankRowPulseScale, ease-out then ease), without moving its neighbors. A new pulse restarts it.
 - The score's glyphs come from the atlas for scoreFontFamily at weight 700. They are written into one buffer, rebuilt only when the text changes or a beat or pulse runs. There are no texture uploads per frame.
 - A beat or pulse keeps the frames coming until it ends; after that the still screen draws nothing.

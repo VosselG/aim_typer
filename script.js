@@ -103,12 +103,12 @@ const CONFIG = {
   bankRowsFontSize: 18,      // px. Text size of the equation and stack rows under the keyboard.
   bankRowsOpacity: 0.85,     // 0-1.
   bankRowsGap: 4,            // px between stacked row pairs.
+  bankRowsOffsetY: 10,        // px. Moves the newest equation row down (positive) or up (negative).
   bankRowsDecimals: 1,       // decimals shown in the equation and stack rows.
-  bankDrainRate: 40,         // points per second the stack total drains into the overall total. 0 = instant.
+  bankDrainRate: 40,         // points per second each worth pool drains into the overall total. 0 = instant.
   bankRowPulseScale: 1.35,       // multiplier. Peak scale of the multiplier and worth pulses in the equation row.
   bankRowPulseInDuration: 0.08,  // seconds. Ease-out up to the row pulse's peak.
   bankRowPulseOutDuration: 0.3,  // seconds. Ease back to rest after the row pulse's peak.
-  bankDrainMaxDuration: 3,   // seconds. A very large stack never drains slower than this. 0 = no cap.
 
   // Global project font. Google Fonts is loaded in index.html; monospace is the fallback.
   fontFamily: "JetBrains Mono",
@@ -2091,42 +2091,41 @@ function sequentialWordBankEntryProgress(batch, index) {
   return clamp((consumedDegrees - startDegrees) / lengthDegrees, 0, 1);
 }
 
-// Points of the lines that are fully eaten. A line that is still being eaten
-// adds nothing, however far along it is, so the stack total steps at line ends.
-function wordBankBatchCompletedPoints(batch) {
-  if (!batch || !Array.isArray(batch.entries) || batch.entries.length === 0) return 0;
-
-  return batch.entries.reduce((sum, entry, index) => {
-    if (sequentialWordBankEntryProgress(batch, index) < 1 - 1e-9) return sum;
-    return sum + Math.max(0, Number(entry.points) || 0);
-  }, 0);
-}
-
-// Points that bankedScore already holds but the overall number must not show
-// yet: outline points credited to active stacks, and what each drain still owes.
+// Points that bankedScore already holds but the overall number must not show yet: outline points credited
+// to each batch, and the pool points that have not drained out yet. A batch that is still being eaten has
+// its line points out of bankedScore until it completes.
 function computeWordBankTransferScoreOverride() {
   if (wordBankTransfers.length === 0 && scoreDrains.length === 0) {
     scoreDisplayOverride = null;
     return;
   }
 
-  const now = performance.now();
-  const held = wordBankTransfers.reduce((sum, batch) => sum + batch.outlineCredited, 0)
-    + scoreDrains.reduce((sum, drain) => sum + bankDrainRemaining(drain, now), 0);
+  let held = 0;
+  wordBankTransfers.forEach((batch) => {
+    held += (batch.complete ? batch.points : 0) + batch.outlineCredited - batch.drained;
+  });
+  scoreDrains.forEach((drain) => {
+    held += (drain.batch.complete ? drain.batch.points : 0) + drain.batch.outlineCredited - drain.batch.drained;
+  });
 
   scoreDisplayOverride = bankedScore - held;
 }
 
-function bankDrainProgress(drain, now) {
-  if (drain.durationMs <= 0) return 1;
-  return clamp((now - drain.startTime) / drain.durationMs, 0, 1);
-}
+// Moves part of a batch's worth pool into the overall number. Uses performance.now(), not the frame timestamp.
+function drainBankPool(batch, now) {
+  const dtMs = Math.max(0, now - batch.lastDrainTime);
+  batch.lastDrainTime = now;
+  if (batch.pool <= 0) {
+    batch.pool = 0;
+    return;
+  }
 
-// Linear: the stack total falls at a constant rate over the drain's length.
-function bankDrainRemaining(drain, now) {
-  const amount = Math.max(0, Number(drain.batch.points) || 0) + drain.batch.outlineCredited;
-  const progress = bankDrainProgress(drain, now);
-  return amount * (1 - progress);
+  const rate = Number(CONFIG.bankDrainRate);
+  // A rate of 0 (or an invalid one) drains the whole pool at once.
+  const amount = Number.isFinite(rate) && rate > 0 ? Math.min(batch.pool, (rate * dtMs) / 1000) : batch.pool;
+  batch.pool -= amount;
+  batch.drained += amount;
+  if (batch.pool < 1e-9) batch.pool = 0;
 }
 
 // Rows are created once per batch (a discrete event), then only their text changes.
@@ -2134,7 +2133,7 @@ function bankDrainRemaining(drain, now) {
 function createBankRowsForBatch() {
   const handle = renderer.createRowPair();
   if (!handle) return null;
-  return { handle, baseText: "", multText: "", worthText: "", stackText: "" };
+  return { handle, baseText: "", multText: "", worthText: "" };
 }
 
 function removeBankRowPair(owner) {
@@ -2174,8 +2173,6 @@ function pulseBankRowWorth(batch) {
 
 // Runs every frame: only sets text, and only when it changed.
 function updateBankRows() {
-  const now = performance.now();
-
   wordBankTransfers.forEach((batch) => {
     if (!batch.rows) return;
     const current = batch.entries.find((entry) => entry && !entry.complete);
@@ -2189,7 +2186,6 @@ function updateBankRows() {
       // The multiplier pulses only when its value changes (not on first appearance).
       const replacedMultiplier = setBankRowPart(batch.rows, "mult", formatBankRowMultiplier(current.multiplier));
       if (replacedMultiplier) renderer.pulseRowPart(batch.rows.handle, "mult");
-      setBankRowPart(batch.rows, "worth", formatBankRowNumber(current.points));
     } else {
       // The last line is eaten: its full base stays on screen until the drain ends.
       const last = batch.entries[batch.entries.length - 1];
@@ -2198,18 +2194,13 @@ function updateBankRows() {
         setBankRowPart(batch.rows, "baseFull", formatBankRowNumber(last.basePoints));
       }
     }
-    // The stack total steps up when a line (or an outline) completes, and pulses on each step.
-    const replacedStack = setBankRowPart(
-      batch.rows,
-      "stack",
-      formatBankRowNumber(wordBankBatchCompletedPoints(batch) + batch.outlineCredited)
-    );
-    if (replacedStack) renderer.pulseRowPart(batch.rows.handle, "stack");
+    // Worth is the pool: it counts down while it drains.
+    setBankRowPart(batch.rows, "worth", formatBankRowNumber(batch.pool));
   });
 
   scoreDrains.forEach((drain) => {
     if (!drain.rows) return;
-    setBankRowText(drain.rows, "stack", formatBankRowNumber(bankDrainRemaining(drain, now)));
+    setBankRowPart(drain.rows, "worth", formatBankRowNumber(drain.batch.pool));
   });
 }
 
@@ -2235,6 +2226,9 @@ function triggerNewlyCompletedAimLineBeats(batch, previousConsumedDegrees) {
 
     if (previous < endDegrees - epsilon && current >= endDegrees - epsilon) {
       entry.bankBeatTriggered = true;
+      const linePoints = Math.max(0, Number(entry.points) || 0);
+      batch.pool += linePoints;
+      batch.pooledLinePoints += linePoints;
       pulseBankRowWorth(batch);
     }
   });
@@ -2380,42 +2374,36 @@ function updateWordBankTransfers(timestamp) {
 
       bankedScore += Math.max(0, Number(batch.points) || 0);
       releaseWordBankTransferBatch(batch);
-      // The drain runs at a fixed rate, so its length is set once from the amount at creation.
-      const amount = Math.max(0, Number(batch.points) || 0) + batch.outlineCredited;
-      const rate = Number(CONFIG.bankDrainRate);
-      const cap = Math.max(0, Number(CONFIG.bankDrainMaxDuration) || 0);
-      let durationSeconds = 0;
-      if (Number.isFinite(rate) && rate > 0) {
-        durationSeconds = amount / rate;
-        if (cap > 0) durationSeconds = Math.min(durationSeconds, cap);
+      // Points not yet in the pool (zero-length lines, float drift) go in now, so the pool holds the batch's points.
+      const rest = Math.max(0, Number(batch.points) || 0) - batch.pooledLinePoints;
+      if (rest > 1e-9) {
+        batch.pool += rest;
+        batch.pooledLinePoints += rest;
       }
-      scoreDrains.push({
-        batch,
-        startTime: performance.now(),
-        durationMs: durationSeconds * 1000,
-        rows: batch.rows
-      });
-      // The last line's step into the full stack total pulses once; the count-down does not.
-      if (batch.rows) renderer.pulseRowPart(batch.rows.handle, "stack");
+      scoreDrains.push({ batch, rows: batch.rows });
     });
 
     wordBankTransfers = remaining;
   }
 
-  // A drain that has reached its end gives its rows back.
+  // Outline points reach their batch's pool before the pools drain.
+  updateKeyOutlineReleases();
+
   const drainNow = performance.now();
+  wordBankTransfers.forEach((batch) => drainBankPool(batch, drainNow));
+  scoreDrains.forEach((drain) => drainBankPool(drain.batch, drainNow));
+
+  // A drain whose pool is empty is finished: its row goes, and the overall number pulses once.
   let drainFinished = false;
   scoreDrains = scoreDrains.filter((drain) => {
-    if (bankDrainProgress(drain, drainNow) < 1) return true;
+    if (drain.batch.pool > 0) return true;
     removeBankRowPair(drain);
     removeBankRowPair(drain.batch);
     drainFinished = true;
     return false;
   });
-  // The overall number pulses once when a stack has finished banking into it.
   if (drainFinished) renderer.playScoreBeat();
 
-  updateKeyOutlineReleases();
   computeWordBankTransferScoreOverride();
   updateScoreDisplay();
 }
@@ -2528,7 +2516,10 @@ function updateKeyOutlineReleases() {
   keyOutlineTokens.forEach((token) => {
     if (token.wordCompleted && keyOutlineTokenReady(token)) {
       creditedPoints += token.points;
-      if (token.batch) token.batch.outlineCredited += token.points;
+      if (token.batch) {
+        token.batch.outlineCredited += token.points;
+        token.batch.pool += token.points;
+      }
       releasedAny = true;
       flashAndReleaseKeyOutline(token.letter);
       return;
@@ -2693,6 +2684,10 @@ function beginCompletedWordBankTransfer() {
     lastTimestamp: now,
     complete: false,
     outlineCredited: 0,
+    pool: 0,
+    drained: 0,
+    pooledLinePoints: 0,
+    lastDrainTime: now,
     rows: null
   };
   batch.rows = createBankRowsForBatch();

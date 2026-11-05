@@ -1483,11 +1483,11 @@ function createWebglRenderer() {
     scoreBeatState[2] = numberBrightness;
     scoreBeatState[3] = scoreBeat ? now - scoreBeat.start : NaN;
 
-    // Room for every glyph: the number, and per pair the equation (base, " × ", mult, " = ", worth) and the stack.
+    // Room for every glyph: the number, and per pair the equation (base, " × ", mult, " = ", worth).
     let glyphs = scoreVisible ? scoreText.length : 0;
     for (let k = 0; k < scoreRowPairs.length; k += 1) {
       const p = scoreRowPairs[k].parts;
-      glyphs += p.base.length + 3 + p.mult.length + 3 + p.worth.length + p.stack.length;
+      glyphs += p.base.length + 3 + p.mult.length + 3 + p.worth.length;
     }
     const need = glyphs * 54;
     if (need > scoreCpu.length) scoreCpu = new Float32Array(Math.max(need, scoreCpu.length * 2));
@@ -1500,7 +1500,7 @@ function createWebglRenderer() {
     writeRun(scoreText, cx - numberWidth / 2, cy, cz + beatDepth, size, beatScale,
       cx + originX, cy + originY, numberR, numberG, numberB, 1, atlas);
 
-    // The bank rows: each pair is the equation above the stack, the newest nearest the score. The rows sit
+    // The bank rows: each pair is one equation row, the newest nearest the score. The rows sit
     // under the number's top edge and do not take the beat (they are siblings of the number in the DOM).
     const rowR = clamp(scoreRgb[0] * rest, 0, 1);
     const rowG = clamp(scoreRgb[1] * rest, 0, 1);
@@ -1510,18 +1510,18 @@ function createWebglRenderer() {
       const pair = scoreRowPairs[k];
       const p = pair.parts;
       const q = pair.pulses;
-      const pairBottom = top - k * (2 * lineH + gap);
-      const eqY = pairBottom - 1.5 * lineH;
-      const stackY = pairBottom - 0.5 * lineH;
+      const rowTop = top - k * (lineH + gap);
+      const eqY = rowTop - 1.5 * lineH + (Number(CONFIG.bankRowsOffsetY) || 0);
       const wBase = measureRun(p.base, atlas, rowSize);
-      // The slot is as wide as the base's final text. The base is drawn right-aligned in it, so the digits
-      // next to " × " stay put while the base counts up. With no baseFull, the slot is the base itself.
+      // The slot is as wide as the base's final text. The base is drawn right-aligned in it, so the digits next to " × " stay put while the base counts up. With no baseFull, the slot is the base itself.
       const wSlot = measureRun(p.baseFull || p.base, atlas, rowSize);
       const wMult = measureRun(p.mult, atlas, rowSize);
       const wWorth = measureRun(p.worth, atlas, rowSize);
+      // The worth slot only grows while the pair exists, so the row does not shift as the worth counts down.
+      pair.worthSlotW = Math.max(pair.worthSlotW, wWorth);
       const wSep1 = measureRun(" × ", atlas, rowSize);
       const wSep2 = measureRun(" = ", atlas, rowSize);
-      let x = cx - (wSlot + wSep1 + wMult + wSep2 + wWorth) / 2;
+      let x = cx - (wSlot + wSep1 + wMult + wSep2 + pair.worthSlotW) / 2;
       const baseX = x + wSlot - wBase;
       writeRun(p.base, baseX, eqY, cz, rowSize, 1, baseX, eqY, rowR, rowG, rowB, rowAlpha, atlas);
       x += wSlot;
@@ -1530,13 +1530,11 @@ function createWebglRenderer() {
       if (pulseRunning(q.mult, now)) animating = true;
       x += writeRun(p.mult, x, eqY, cz, rowSize, multScale, x + wMult / 2, eqY, rowR, rowG, rowB, rowAlpha, atlas);
       x += writeRun(" = ", x, eqY, cz, rowSize, 1, x, eqY, rowR, rowG, rowB, rowAlpha, atlas);
+      // The worth is right-aligned in its slot. Its pulse scales about its own center.
+      const worthX = x + pair.worthSlotW - wWorth;
       const worthScale = pulseScaleAt(q.worth, now);
       if (pulseRunning(q.worth, now)) animating = true;
-      writeRun(p.worth, x, eqY, cz, rowSize, worthScale, x + wWorth / 2, eqY, rowR, rowG, rowB, rowAlpha, atlas);
-      const wStack = measureRun(p.stack, atlas, rowSize);
-      const stackScale = pulseScaleAt(q.stack, now);
-      if (pulseRunning(q.stack, now)) animating = true;
-      writeRun(p.stack, cx - wStack / 2, stackY, cz, rowSize, stackScale, cx, stackY, rowR, rowG, rowB, rowAlpha, atlas);
+      writeRun(p.worth, worthX, eqY, cz, rowSize, worthScale, worthX + wWorth / 2, eqY, rowR, rowG, rowB, rowAlpha, atlas);
     }
 
     // The origin dot: a 7 px green disc at the origin (the CSS dot is 7 px wide, border-radius 50%).
@@ -2000,8 +1998,9 @@ function createWebglRenderer() {
     // A new pair of rows is the newest: it goes nearest the score.
     createRowPair() {
       const handle = {
-        parts: { base: "", baseFull: "", mult: "", worth: "", stack: "" },
-        pulses: { base: null, mult: null, worth: null, stack: null }
+        parts: { base: "", baseFull: "", mult: "", worth: "" },
+        pulses: { base: null, mult: null, worth: null },
+        worthSlotW: 0
       };
       scoreRowPairs.unshift(handle);
       scoreDirty = true;
@@ -2166,7 +2165,7 @@ function createWebglRenderer() {
     },
 
     // Read-only, for tests: the score's runs as of the last rebuild (box and scale, in world px; the number
-    // first, then per pair: base, " × ", mult, " = ", worth, stack; empty runs are not listed), and the beat.
+    // first, then per pair: base, " × ", mult, " = ", worth; empty runs are not listed), and the beat.
     debugScoreRuns() {
       const runs = [];
       for (let k = 0; k < scoreRunCount; k += 1) {
