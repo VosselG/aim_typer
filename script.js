@@ -910,10 +910,9 @@ function pressLetter(letter) {
 
 const keyFlashTimers = new Map();
 
-function flashKey(key) {
-  if (!key) return;
+function flashKey(letter) {
+  if (!letter) return;
 
-  const letter = key.dataset.key;
   const baseKey = letterKeys.find((candidate) => candidate.dataset.key === letter);
   const activeProxy = activeKeyByLetter.get(letter);
   const flashTargets = [baseKey, activeProxy].filter(Boolean);
@@ -1512,7 +1511,7 @@ function hasStraightLineGeometry() {
 // True when the centered crosshair, looking in this yaw/pitch, is over the
 // key's RESTING face (no pop). This uses the cached base geometry and the same
 // camera ray as the aim line shell, so it is visual-only: gameplay hit testing
-// still uses the live DOM (aimedKey).
+// uses aimedLetter() (the rendered camera against each key's popped face).
 function aimInsideKeyBase(letter, yawDegrees, pitchDegrees) {
   const geometry = keyGeometryByLetter.get(letter);
   const model = geometry ? geometry.hitModel : null;
@@ -1850,14 +1849,12 @@ function currentRequiredLetter() {
 function isAimedAtRequiredTarget() {
   const requiredLetter = currentRequiredLetter();
   if (!requiredLetter) return false;
-  const key = aimedKey();
-  return Boolean(key && key.dataset.key === requiredLetter);
+  return aimedLetter() === requiredLetter;
 }
 
 function isAimedAtDepartureKey() {
   if (!lineDepartureKeyLetter) return false;
-  const key = aimedKey();
-  return Boolean(key && key.dataset.key === lineDepartureKeyLetter);
+  return aimedLetter() === lineDepartureKeyLetter;
 }
 
 function resetRawFlickGate() {
@@ -3559,8 +3556,8 @@ window.setAimTyperStraightLine = setAimTyperStraightLine;
 
 function updateTargetHoverState(force = false) {
   const targetLetter = currentWord()[typed.length] || null;
-  const aimed = targetLetter ? aimedKey() : null;
-  const nextHovered = aimed && aimed.dataset.key === targetLetter ? targetLetter : null;
+  const aimed = targetLetter ? aimedLetter() : null;
+  const nextHovered = aimed && aimed === targetLetter ? targetLetter : null;
 
   if (!force && nextHovered === hoveredTargetLetter) return;
 
@@ -3902,6 +3899,7 @@ function warpKeys() {
 
   // Restore the current active/preview states using the freshly calculated
   // local normals.
+  keyPopStates.forEach((state) => { state.settled = false; });
   updateKeyDimming();
   layoutBakedLinePlane();
 }
@@ -4044,11 +4042,43 @@ function applyConfig() {
   syncRenderedAimSample();
 }
 
-function aimedKey() {
-  const x = window.innerWidth / 2;
-  const y = window.innerHeight / 2;
-  const element = document.elementFromPoint(x, y);
-  return element ? element.closest("#keyboard .key") : null;
+// Nearest key under the crosshair, with each key at its current pop.
+function hitKeyAtOrientation(yawDegrees, pitchDegrees, now) {
+  const perspective = Number(CONFIG.perspective) || 600;
+  const yaw = degreesToRadians(yawDegrees);
+  const pitch = degreesToRadians(pitchDegrees);
+  const cosPitch = Math.cos(pitch);
+  const dx = cosPitch * Math.sin(yaw);
+  const dy = Math.sin(pitch);
+  const dz = -cosPitch * Math.cos(yaw);
+  let bestLetter = null;
+  let bestT = Infinity;
+
+  keyGeometryByLetter.forEach((geometry, letter) => {
+    const m = geometry.hitModel;
+    const pop = keyPopDistanceAt(letter, now);
+    const cx = m.cx + m.nx * pop;
+    const cy = m.cy + m.ny * pop;
+    const cz = m.cz + m.nz * pop;
+    const denominator = m.nx * dx + m.ny * dy + m.nz * dz;
+    if (denominator >= -1e-9) return; // Back of the key: CSS uses backface-visibility: hidden.
+    const t = (m.nx * cx + m.ny * cy + m.nz * (cz - perspective)) / denominator;
+    if (!(t > 0) || t >= bestT) return;
+    const hitX = t * dx - cx;
+    const hitY = t * dy - cy;
+    const hitZ = perspective + t * dz - cz;
+    const across = hitX * m.ux + hitY * m.uy + hitZ * m.uz;
+    const down = hitX * m.vx + hitY * m.vy + hitZ * m.vz;
+    if (Math.abs(across) > m.halfWidth || Math.abs(down) > m.halfHeight) return;
+    bestT = t;
+    bestLetter = letter;
+  });
+
+  return bestLetter;
+}
+
+function aimedLetter(now = performance.now()) {
+  return hitKeyAtOrientation(cameraYaw, cameraPitch, now);
 }
 
 function perfectWordStackingActive() {
@@ -4074,19 +4104,19 @@ function isSameKeyStay(letter) {
 }
 
 function fireAtCrosshair() {
-  const key = aimedKey();
-  if (!key) return;
+  const aimed = aimedLetter();
+  if (!aimed) return;
 
   const requiredLetter = currentWord()[typed.length] || null;
-  const isCorrectTarget = key.dataset.key === requiredLetter;
+  const isCorrectTarget = aimed === requiredLetter;
 
   // Every clicked key flashes the configured hit color. Scoring/word progress
   // still only respond to the required target.
-  flashKey(key);
+  flashKey(aimed);
 
   if (!isCorrectTarget) return;
 
-  const clickedLetter = key.dataset.key;
+  const clickedLetter = aimed;
   const stackingActive = perfectWordStackingActive();
   const isFirstLetterOfWord = typed.length === 0;
   const stayedOnSameKey = isSameKeyStay(clickedLetter);

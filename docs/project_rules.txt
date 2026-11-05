@@ -217,7 +217,7 @@ STRAIGHT-LINE BANKING / LANDING RESOLUTION
 - A confirmed low-speed settle may resolve TRACKING -> LANDED when the crosshair is already on the immediate required key. If the crosshair is still off-target, low speed alone must not resolve BROKEN; the attempt remains TRACKING while rendered motion continues.
 - Off-target endpoint failure requires confirmed rendered full stop: no further rendered aim movement sample for `straightLineSettleConfirmMs`. At that point, a direct target hit-test resolves LANDED if on target or BROKEN if still off-target.
 - Every nonzero rendered TRACKING sample resets the full-stop confirmation timer, including movement below `straightLineMinStep`. Below-min-step movement still earns no score and does not participate in direction-break analysis.
-- Landing/final-stop checks use the direct current crosshair hit-test (`aimedKey()` / the same geometry used for clicking), not cached hover styling.
+- Landing/final-stop checks use the direct current crosshair hit test, `aimedLetter()`: a ray against each key's current popped face, nearest wins. Not cached hover styling.
 - Passing over the target at ordinary movement speed has no special meaning. Landing occurs only after the existing confirmed low-speed target settle or the confirmed final full-stop endpoint check.
 - LANDED freezes both the score value and the true 3D line start/end geometry. No post-landing motion may add distance, points, or rewrite the completed stroke.
 - Only LANDED may bank points. `straightLineBankMaxSpeed` is obsolete and must not be reintroduced as a second banking gate. Correct clicks from IDLE, WAITING, ARMED, DEPARTURE, TRACKING, or BROKEN still advance normally but bank zero.
@@ -392,7 +392,7 @@ AIM LINE EDGES
 - The drawn aim line starts exactly on the resting edge of the departure key and ends exactly on the resting edge of the target key, so it connects to the key outlines. Nothing is drawn inside either key.
 - This is drawing only. Scoring still comes from rendered movement from the first outside sample, with the short-link entry seed exception described below.
 - When the first outside sample is already on the target, the line's initial scored distance is the departure-edge-to-arrival-edge bridge. If the popped target hides its resting arrival edge, the existing fallback end is used and the seed is the departure-edge-to-current orientation.
-- The edges are found with a camera ray against the key's resting face (cached key geometry from `warpKeys`), not with the live DOM hit test, because the live key may still be easing back from its pop.
+- The edges are found with a camera ray against the key's resting face (cached key geometry from `warpKeys`), not with the live hit test, because the live key may still be easing back from its pop.
 - While tracking, the line grows with the crosshair until it enters the target key's resting edge, then stays there for the rest of the stroke and for landing.
 - If the edge cannot be found, the line falls back to the earlier behavior (start at the first sample outside the departure key, end at the landing point).
 

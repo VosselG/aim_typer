@@ -15,7 +15,9 @@
   const botErrors = [];
 
   CONFIG.soundEnabled = false;
-  CONFIG.aimLerpEnabled = true;
+  // Golden configurations: ?cfg={"aimLerpEnabled":false}. Without it the game's defaults apply.
+  const cfgText = params.get("cfg");
+  if (cfgText) Object.assign(CONFIG, JSON.parse(cfgText));
 
   // Fake pointer lock. The lock is lost by making this getter return null.
   let lockOn = true;
@@ -108,7 +110,6 @@
     return { x: m.cx + m.ux * a + m.vx * b, y: m.cy + m.uy * a + m.vy * b, z: m.cz + m.uz * a + m.vz * b };
   };
   const goalFor = (letter, ex = 0, ey = 0) => angles(keyPoint(letter, ex, ey));
-  const aimedLetter = () => aimedKey()?.dataset.key ?? null;
   // The mouse drives the target camera; the rendered camera follows it through the lerp.
   const errorTo = (g) => ({ yaw: g.yaw - targetCameraYaw, pitch: g.pitch - targetCameraPitch });
   const renderedErrorTo = (g) => ({ yaw: g.yaw - cameraYaw, pitch: g.pitch - cameraPitch });
@@ -155,15 +156,51 @@
   const jitter = () => (rng() * 2 - 1) * 0.2;
   const edgeSign = () => (rng() < 0.5 ? -1 : 1);
 
+  // Smoothing off: the camera follows each mouse event at once, so a jump is never a flick.
+  // A flick is a bell-shaped burst of 24 to 32 small mousemove events, one per fake frame
+  // (about 100 to 135 fake ms), then a still period so the game's settle timers can resolve.
+  const FLICK_SETTLE_FRAMES = 60;
+  const flickTo = async (g) => {
+    const e = { yaw: g.yaw - cameraYaw, pitch: g.pitch - cameraPitch };
+    const sens = CONFIG.mouseSensitivity;
+    const n = 24 + Math.floor(rng() * 9);
+    const w = [];
+    let sum = 0;
+    for (let k = 0; k < n; k += 1) {
+      w.push(Math.sin((Math.PI * (k + 0.5)) / n));
+      sum += w[k];
+    }
+    // Cumulative rounding keeps the total exact: each event sends the whole pixels that have accrued.
+    let cumX = 0;
+    let cumY = 0;
+    let sentX = 0;
+    let sentY = 0;
+    for (let k = 0; k < n; k += 1) {
+      cumX += (e.yaw * w[k]) / sum / sens;
+      cumY += (e.pitch * w[k]) / sum / sens;
+      const dx = Math.round(cumX) - sentX;
+      const dy = Math.round(cumY) - sentY;
+      sentX += dx;
+      sentY += dy;
+      if (dx !== 0 || dy !== 0) sendMove(dx, dy);
+      await frames(1);
+    }
+    await frames(FLICK_SETTLE_FRAMES);
+  };
+
   const cleanFlick = async (r) => {
-    await approach(r, goalFor(r, jitter(), jitter()));
+    const g = goalFor(r, jitter(), jitter());
+    if (CONFIG.aimLerpEnabled) await approach(r, g);
+    else await flickTo(g);
     await fire("clean-flick", r);
   };
 
   const behaviors = {
     "clean-flick": cleanFlick,
     "edge-flick": async (r) => {
-      await approach(r, goalFor(r, edgeSign() * 0.85, edgeSign() * 0.8));
+      const g = goalFor(r, edgeSign() * 0.85, edgeSign() * 0.8);
+      if (CONFIG.aimLerpEnabled) await approach(r, g);
+      else await flickTo(g);
       await fire("edge-flick", r);
     },
     "slow-drag": async (r) => {

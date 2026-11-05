@@ -1002,3 +1002,149 @@ Same sequence as before, with the writer checked against the model at each sampl
 - The run.ps1 Firefox windows were closed by the script. No `firefox.exe` with `aim_typer_033` remains, and `%TEMP%im_typer_033` is gone.
 - Nothing listens on 8765, 8766 or 8767. The pane is closed and its viewport reset.
 - The user's own Firefox was not touched.
+
+## Verification — step 3
+
+Status: **done** (8.1–8.4), with the shadow test's two deep disagreements explained in "Investigation" below. Version `0.12.3`. Nothing committed.
+
+### Step 2 fix (in `warpKeys()`) and its check
+
+- Added `keyPopStates.forEach((state) => { state.settled = false; });` directly before `updateKeyDimming()` in `warpKeys()`, as written in the review note.
+- **Check** (`tools/measure/warp_pop_check.js`, Firefox 159, 1280×843, temporary profile): the next target key `s` is popped to 28 px and settled. `CONFIG.horizontalWarp` goes from 25 to 40, then `applyConfig()` is called.
+  - Before: written (7.3438, 0, 27.0198), expected from its normal: the same. Difference 0.
+  - After: written (11.5351, 0, 25.5136), expected from its new normal: the same. Difference 0.
+  - The normal changed by 4.19 px, so the offset did move.
+- A first attempt popped `g`, which is not the next target. `updateKeyDimming()` returned it to rest during the warp change, so the check was meaningless. I corrected the check to use the next target and did not count the first attempt.
+- I did not run the check without the fix, so I have not shown the old behaviour directly.
+
+### Section 8.1: `hitKeyAtOrientation` and `aimedLetter`
+
+- Added after `aimedKey()`, copied exactly from the plan. Not yet used by the game, so no behaviour changes.
+
+### `run.ps1` with `-Harness`, `-Pre`, `-Query`, `-SaveJson` (Firefox)
+
+- Command: `run.ps1 -Harness tools/replay/replay.js -Pre tools/replay/pre.js -Query "clicks=30&seed=4242" -SaveJson <file>`.
+- Result: all four parameters worked without any change to `run.ps1`. The replay bot ran on the fake clock, played 30 of 30 clicks (23 correct presses), had no errors, and wrote the saved file.
+
+### Section 8.2: shadow test — **STOPPED: two disagreements deeper than 1.5 px**
+
+Run: `tools/measure/harness_hit.js` through `run.ps1`, Firefox 159, temporary profile. Viewports 1920 and 700 ran in iframes of that width, at 0.5° steps. The 1280 grid ran at 0.25°.
+
+| Case | Points | Agree | Disagree | Within 1.5 px | Deeper than 1.5 px | Largest distance (px) |
+| --- | --- | --- | --- | --- | --- | --- |
+| grid 1280, 0.25° | 131,841 | 131,723 | 118 | 118 | 0 | 0.43 |
+| grid 1920, 0.5° | 33,153 | 33,072 | 81 | 81 | 0 | 0.51 |
+| grid 700, 0.5° | 33,153 | 33,000 | 153 | 153 | 0 | 0.49 |
+| mid-pop g 0% | 3,721 | 3,719 | 2 | 0 | **2** | **2.44** |
+| mid-pop g 25% | 3,721 | 3,703 | 18 | 18 | 0 | 0.11 |
+| mid-pop g 50% | 3,721 | 3,721 | 0 | 0 | 0 | 0 |
+| mid-pop g 75% | 3,721 | 3,721 | 0 | 0 | 0 | 0 |
+| mid-pop g 100% | 3,721 | 3,660 | 61 | 61 | 0 | 0.07 |
+| mid-pop a 0–100% (5 cases) | 18,605 | 18,539 | 66 | 66 | 0 | 0.10 |
+| mid-pop q 0–100% (5 cases) | 18,605 | 18,557 | 48 | 48 | 0 | 0.10 |
+| overlap p over o | 3,721 | 3,692 | 29 | 29 | 0 | 0.34 |
+| overlap q over w | 3,721 | 3,698 | 23 | 23 | 0 | 0.32 |
+| **Total** | **261,404** | **260,815** | **589** | **587** | **2** | **2.44** |
+
+- **The two deep disagreements** are at the bottom edge of key `g` (resting, pop 0%), at yaw −1.4°, pitch 7.326°. The DOM test returns no key there (it hits the keyboard container). The math says `g`, and the point is 2.44 px inside `g`'s face. Both deep points are in this one case.
+- **The rest of the disagreements** are all within 0.5 px of a key edge. The DOM test and the math split on the edge in both directions.
+- **Word element:** the word covers the crosshair in the DOM test at 1,948 grid points at 1280, 440 at 1920 and 147 at 700. At those points the DOM returns no key. The run does not separate which of them the math resolved to a key, so I cannot say how many of the 71 "DOM none, math key" disagreements came from the word.
+- **Not done:** section 8.3 (the switch) and the rules-file lines are not started. Section 8.4 (golden replay) is not started. Version is `0.12.3`, since the step-2 fix and the 8.1 code changed the game. Nothing committed.
+
+**Why it stopped:** the plan's rule is that any disagreement deeper inside a key than 1.5 px is a bug to find before going on. The two points are 2.44 px inside `g` according to the math, so I have not switched to the new hit test.
+
+### Cleanup (checked)
+
+- The shadow-test Firefox windows closed on their own (run.ps1). No `firefox.exe` with `aim_typer_033` remains, and `%TEMP%\aim_typer_033` is gone.
+- Nothing is listening on 8765, 8766 or 8767.
+
+### Investigation of the two deep disagreements (no game change)
+
+Diagnostic harnesses (all in `tools/measure/`, run through `run.ps1`, Firefox 159, 1280×843, temporary profile):
+
+1. **`shadow_diag.js`: edges of 12 keys, measured both ways** (top, bottom, left, right, bisection on the DOM test and on the math, all pops at rest). Top and bottom edges differ by −0.09 to −0.11 px for every key (the DOM edge sits slightly inside the math edge). Left and right differ by up to 0.45 px. No systematic offset.
+2. **`shadow_curve.js`: bottom edge across the width of `g` and `h`** (yaw ±3.5° in 0.5° steps). The difference is −0.10 px for `g` and −0.11 px for `h`, the same at every yaw. The geometry agrees.
+3. **`shadow_hole.js`: DOM and math around (yaw −1.4, pitch 7.326)**, a 31×31 map at 0.02° steps, reached by stepping horizontally. Every point agrees: `g` for both.
+4. **`shadow_repro.js`: the same 61×61 window as the shadow test, on a fresh page, first thing.** The same two points disagree again: (±1.4, 7.326), DOM no key, math `g`. So it reproduces.
+5. **`shadow_repro_synced.js`: the same window with one painted frame before each DOM test.** The same two points still disagree.
+6. **`shadow_path.js`: the disputed points approached from six directions, with two painted frames at the start and at the target.** Every approach gives DOM `g`, matching the math, for both points, and for two control points.
+
+**Conclusion:** the two deep disagreements are not in the geometry. In the shadow test the camera changes on every sample, and the DOM answer for a point can come from the camera one or more frames earlier (it depends on the previous camera position, as steps 3 and 4 show). Once the camera has been still for two frames, the DOM result agrees with the math at those points. The math is correct for the rendered camera.
+
+**Consequence to decide before 8.3:** the current game's DOM hit test (`aimedKey()`) can use a camera one or more frames old during fast movement. The new math test (`aimedLetter()`) uses the current rendered camera. So the switch can change which key registers at a key edge during fast movement, by a frame or two. That is the change the user has to judge in play, and it is not visible in the still-camera tests above.
+
+**Not changed:** the game code has no further edits in this investigation. Section 8.3 is not started.
+
+### Section 8.3: the switch to `aimedLetter()` (done)
+
+- `isAimedAtRequiredTarget`, `isAimedAtDepartureKey`, `updateTargetHoverState` and `fireAtCrosshair` now call `aimedLetter()`.
+- `flashKey(letter)` takes a letter, not an element. Its one caller, `fireAtCrosshair`, passes the letter.
+- `aimedKey()` is removed. The game has no other DOM hit test and no shadow code.
+- `aimInsideKeyBase()` and the edge-finding functions are kept, as the plan says.
+- Rules: the landing/final-stop line now names `aimedLetter()` (a ray against each key's current popped face, nearest wins). In the AIM LINE EDGES section, "not with the live DOM hit test" is now "not with the live hit test".
+- The replay bot now calls the game's `aimedLetter()` instead of its own DOM helper.
+
+### Section 8.4: golden replay
+
+Recorded after the switch, with `run.ps1 -Harness tools/replay/replay.js -Pre tools/replay/pre.js -Query "clicks=300&seed=4242…"`, Firefox 159, 1280×843, temporary profile. Each configuration ran twice. The first run is the golden file `tools/replay/golden-<config>.json`, and the second was compared with it by SHA-256.
+
+| Configuration | Clicks | Correct presses | `landStraightLine` calls | `breakStraightLine` calls | Banked | Final score on screen | Errors | Two runs identical | File size |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| default | 300 | 246 | 174 | 58 | 3678.310027 | 3678 | 0 | yes (647BD668FE7B) | 315,870 bytes |
+| aimLerpEnabled false | 301 | 278 | **0** | 109 | 276 | 276 | 0 | yes (91B870B1C264) | 210,380 bytes |
+| wordBankingEnabled false | 300 | 246 | 174 | 58 | 3513.705078 | 3514 | 0 | yes (9AC54F9632E3) | 205,048 bytes |
+| perfectWordStackingEnabled false | 300 | 246 | 174 | 58 | 3573.056124 | 3569 | 0 | yes (47DC46241015) | 317,209 bytes |
+| straightLineFlickRequired false | 300 | 246 | 185 | 47 | 4197.769026 | 4198 | 0 | yes (25F181504C90) | 317,211 bytes |
+
+- **Every bot behaviour happened at least once in every configuration.** The default run's counts: clean-flick 32, edge-flick 31, slow-drag 21, curved-path 22, overshoot 28, click-early 33, wrong-key 22, stay-double 33, leave-return-double 26, lock-loss-blur 30.
+- **Coverage gap:** with `aimLerpEnabled` false the bot never lands a line. The camera jumps to the target, so no settle is seen. The golden file for that configuration does not test landing. I did not change the bot to fix this, because the plan does not ask for it.
+- **"Landed" and "broke"** are counts of the game's `landStraightLine` and `breakStraightLine` calls in the log.
+- **The first golden run is the reference.** A later change in the game's logic would show as a different file, and the plan's rule is that it is then a bug.
+- **Deviation from the earlier replay numbers:** the 300-click default run before the switch banked 2,383.79 with 218 correct presses. After the switch it banks 3,678.31 with 246. The change comes from the hit test: the game now reads the rendered camera, not the DOM from a frame or more earlier.
+
+### Changes in this step
+
+- `warpKeys()`: `keyPopStates.forEach((state) => { state.settled = false; });` added before `updateKeyDimming()` (the step-2 fix). Checked: the popped key's offset equals its new normal times 28 after a curve change.
+- `script.js`: `hitKeyAtOrientation` and `aimedLetter` added (8.1), the switch (8.3), and `aimedKey()` removed.
+- `docs/project_rules.txt`: two lines updated (8.3).
+- `tools/measure/`: `harness_hit.js` (8.2), `warp_pop_check.js`, and the diagnostic harnesses `shadow_diag.js`, `shadow_curve.js`, `shadow_hole.js`, `shadow_repro.js`, `shadow_repro_synced.js`, `shadow_path.js`.
+- `tools/replay/`: `replay.js` reads `?cfg=` JSON; the five golden files are recorded.
+- `info.txt`: `0.12.3`.
+
+### Cleanup (checked)
+
+- Every run closed its Firefox windows (run.ps1). No `firefox.exe` with `aim_typer_033` remains. `%TEMP%\aim_typer_033` is gone.
+- Nothing listens on 8765, 8766 or 8767.
+
+## Verification — step 3b
+
+Tools only: no game code, no version bump (`info.txt` stays `0.12.3`). Nothing committed.
+
+### Smoothing-off flicks in the bot
+
+- With `CONFIG.aimLerpEnabled` false, the clean-flick and edge-flick behaviours now send the move as a bell-shaped burst: 24 to 32 small `mousemove` events, one per fake frame (about 100 to 135 fake ms), each with `timeStamp` set to the fake clock. Then the bot waits 60 fake frames (about 250 ms) before the click, so the settle timers can resolve.
+- Other behaviours are unchanged. With smoothing on, every behaviour is unchanged.
+
+### Default configuration unchanged
+
+- Two runs with `clicks=300&seed=4242`, through `run.ps1`: both match `tools/replay/golden-default.json` byte for byte (SHA-256 `647BD668FE7B…`).
+
+### Smoothing-off golden re-recorded
+
+- `golden-aimLerpEnabled-false.json` recorded, then a second run compared: **byte-identical** (SHA-256 `54EC8C7169E6…`, 255,374 bytes).
+- Clicks: 300 of 300 requested. Correct presses: 274. Errors: 0.
+- `landStraightLine`: **50**. `commitLandedStrokeToCurrentWord`: **50**. `breakStraightLine`: **162**.
+- Final score: banked 1619.08984, on screen 1608.
+- All 50 landings come from the clean-flick (34) and edge-flick (16) clicks, matched to the click that followed each landing.
+- All ten behaviours happened at least once: clean-flick 35, edge-flick 28, slow-drag 28, curved-path 19, overshoot 32, click-early 30, wrong-key 26, stay-double 29, leave-return-double 21, lock-loss-blur 26.
+- The other four golden files are unchanged. They were not re-run.
+
+### Tools tidied
+
+- Deleted from `tools/measure/`: `shadow_curve.js`, `shadow_diag.js`, `shadow_hole.js`, `shadow_path.js`, `shadow_repro.js`, `shadow_repro_synced.js`. The investigation section above names them; their results stay recorded there, but the scripts are no longer in the repository.
+- Kept: `harness_hit.js`, `warp_pop_check.js`, `layout_check.js`, `pop_check.js`, `pop_after_check.js`, `harness.js`, `run.ps1`, `ffserver.py`.
+
+### Cleanup (checked)
+
+- Every run closed its Firefox windows (run.ps1). No `firefox.exe` with `aim_typer_033` remains. `%TEMP%\aim_typer_033` is gone.
+- Nothing listens on 8765, 8766 or 8767.
