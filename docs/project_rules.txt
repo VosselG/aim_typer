@@ -338,12 +338,12 @@ SCORE BANK COMPLETION BEAT
 - The score rests at 75% brightness by default via `scoreBrightness: 0.75`, while `scoreColor` remains the underlying configurable color.
 - The overall score number (and only it) pulses once when a stack's worth pool has finished draining into it. The pulse is the flash/depth/scale animation applied to the number only, never to the rows or the score container.
 - It no longer pulses at each aim line. The aim-line completion moments pulse the equation row's worth instead (see BANK ROWS).
-- The pulse flashes the number to `scoreBankFlashBrightness` (default 1.0 / 100%), moves it toward the player by `scoreBankBeatDepth` (default 10 px on positive world Z, via `translateZ`), and scales it up to `scoreBankBeatScale` (default 1.2).
-- The number's own flash is relative to the container's resting brightness, so its brightness peaks at `scoreBankFlashBrightness / scoreBrightness`. If `scoreBrightness` is 0 the flash is skipped.
-- The toward-peak depth/brightness/scale leg uses ease-out over `scoreBankBeatInDuration` (default 0.05 s).
-- The return-to-rest depth/brightness/scale leg uses standard `ease` over `scoreBankBeatOutDuration` (default 0.05 s). Peak scale, peak brightness, and maximum forward depth occur at the same moment.
+- The pulse turns the number's color to `scoreBankFlashColor` (default #fdcf09, yellow) at `scoreBankFlashBrightness` (default 1.0 / 100%), moves it toward the player by `scoreBankBeatDepth` (default 10 px on positive world Z, via `translateZ`), and scales it up to `scoreBankBeatScale` (default 1.2).
+- The color fades from that peak back to the resting color over `scoreBankFlashFadeDuration` (default 0.5 s), starting when the peak is reached. The depth and scale legs keep their own timing. If `scoreBrightness` is 0 the flash is skipped.
+- The toward-peak depth/color/scale leg uses ease-out over `scoreBankBeatInDuration` (default 0.08 s, the same duration and curve as the worth's `bankRowPulseInDuration` pop-out).
+- The return-to-rest depth/brightness/scale leg uses standard `ease` over `scoreBankBeatOutDuration` (default 0.3 s, the same duration and curve as the worth's `bankRowPulseOutDuration`). Peak scale, peak brightness, and maximum forward depth occur at the same moment.
 - The pulse restarts rather than stacks: a new drain finishing during a pulse restarts the number's pulse from rest.
-- Score beat feel parameters are CONFIG values: `scoreBrightness`, `scoreBankFlashBrightness`, `scoreBankBeatDepth`, `scoreBankBeatScale`, `scoreBankBeatInDuration`, and `scoreBankBeatOutDuration`. They control only the overall number's pulse.
+- Score beat feel parameters are CONFIG values: `scoreBrightness`, `scoreBankFlashBrightness`, `scoreBankBeatDepth`, `scoreBankBeatScale`, `scoreBankBeatInDuration`, `scoreBankBeatOutDuration`, `scoreBankFlashColor`, and `scoreBankFlashFadeDuration`. They control only the overall number's pulse.
 - The score bank scale origin can be debugged with `scoreBankBeatOriginVisualizerEnabled`; when enabled, a green dot must mark the exact same origin used by the score value's scale transform.
 
 
@@ -440,7 +440,8 @@ BANK ROWS
 - The worth is drawn right-aligned inside a slot set by `bankRowsWorthSlotChars`, with the same grow-only rule: the slot grows only when the worth text is wider than it has been for that row, and the row grows from its horizontal center.
 - The multiplier is centered in a slot set by `bankRowsMultSlotChars`. The four gaps between the pieces of the equation use `bankRowsPieceGap`. The whole equation is centered on the score and does not move while its numbers change, except when a slot grows, in which case it grows from its center.
 - Row pulses use `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration`, and restart rather than stack. They touch only the multiplier or worth span, never the container, or the overall number.
-- `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsOffsetY`, `bankRowsDecimals`, `bankDrainRate`, `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration` are CONFIG values.
+- The worth pulse also glows: its color goes to `bankRowPulseFlashColor` (default #ffffff, white) at the peak and fades back to the row color over `bankRowPulseFlashFadeDuration` (default 0.5 s), starting at the peak. The multiplier pulse does not glow.
+- `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsOffsetY`, `bankRowsDecimals`, `bankDrainRate`, `bankRowPulseScale`, `bankRowPulseInDuration`, `bankRowPulseOutDuration`, `bankRowPulseFlashColor` and `bankRowPulseFlashFadeDuration` are CONFIG values.
 
 WEBGL RENDERER
 --------------
@@ -454,9 +455,9 @@ WEBGL RENDERER
 - Clicked-key outlines are drawn in WebGL, after the key faces. Each ring is the key's box with a border of straightLineThickness inside it, at the resting position moved 0.5 px toward the player in z (never along the normal, and it never pops). It uses straightLineColor at straightLineOpacity, or keyOutlineFlashOpacity while flashing. It appears and goes at once, with no fade. A popped key in front covers its resting ring.
 - The score number, its beat, the bank rows, their pulses and the origin dot are drawn in WebGL, after the keys, letters and lines. Depth is tested and not written, so keys in front cover them.
 - The score number is bold, in scoreColor at scoreBrightness, centered at scoreOffsetX; its center y is worldHeight / 2 + scoreOffsetY + scoreFontSize / 2. scoreEnabled false hides the number, the rows and the dot.
-- The beat scales the number about its origin (scoreBankBeatOriginX/Y), moves it in z by scoreBankBeatDepth, and brightens it by the number's own peak (scoreBankFlashBrightness / scoreBrightness). The out leg uses ease-out over scoreBankBeatInDuration and the back leg uses ease over scoreBankBeatOutDuration. A new beat restarts from rest. The rows are not affected by the beat.
+- The beat scales the number about its origin (scoreBankBeatOriginX/Y), moves it in z by scoreBankBeatDepth, and blends its color from scoreColor at scoreBrightness to scoreBankFlashColor at scoreBankFlashBrightness, by a glow weight. The glow rises with ease-out over scoreBankBeatInDuration and then fades back over scoreBankFlashFadeDuration. The scale and depth legs use ease-out over scoreBankBeatInDuration and ease over scoreBankBeatOutDuration. A new beat restarts from rest. The rows are not affected by the beat.
 - Bank rows: each stack has one row, the equation (base × mult = worth). The newest row is nearest the score, with bankRowsGap between rows. Each row is centered on scoreOffsetX. Row color is scoreColor at scoreBrightness, with bankRowsOpacity.
-- Row pulses scale one part about its own center (bankRowPulseScale, ease-out then ease), without moving its neighbors. A new pulse restarts it.
+- Row pulses scale one part about its own center (bankRowPulseScale, ease-out then ease), without moving its neighbors. A new pulse restarts it. The worth's pulse also blends its color to bankRowPulseFlashColor at the peak and fades back over bankRowPulseFlashFadeDuration; the multiplier's pulse does not.
 - The score's glyphs come from the atlas for scoreFontFamily at weight 700. They are written into one buffer, rebuilt only when the text changes or a beat or pulse runs. There are no texture uploads per frame.
 - A beat or pulse keeps the frames coming until it ends; after that the still screen draws nothing.
 - Every element of the game is drawn by this renderer: keys, letters, word, room, aim lines, outlines, score, bank rows and the crosshair.

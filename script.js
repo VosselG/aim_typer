@@ -95,8 +95,10 @@ const CONFIG = {
   scoreBankBeatOriginX: 0,      // px. Positive moves the score scale origin right from visual center.
   scoreBankBeatOriginY: 0,      // px. Positive moves the score scale origin down from visual center.
   scoreBankBeatOriginVisualizerEnabled: false, // true = show a green dot at the exact scale origin for tuning.
-  scoreBankBeatInDuration: 0.05,// seconds. Overall total's pulse: depth, brightness, and scale use ease-out toward the peak.
-  scoreBankBeatOutDuration: 0.05,// seconds. Overall total's pulse: depth, brightness, and scale use ease back to rest.
+  scoreBankBeatInDuration: 0.08,// seconds. Overall total's pulse: depth, brightness, and scale use ease-out toward the peak (same as bankRowPulseInDuration).
+  scoreBankBeatOutDuration: 0.3, // seconds. Overall total's pulse: depth, brightness, and scale use ease back to rest (same as bankRowPulseOutDuration).
+  scoreBankFlashColor: "#fdcf09", // hex. Overall total's color at the peak of its pulse (scoreBankFlashBrightness scales it).
+  scoreBankFlashFadeDuration: 0.5, // seconds. Overall total's pulse color fades from its peak back to rest over this, starting at the peak.
 
   chainMultiplierEnabled: true,   // true = multiply incoming points by the chain multiplier and show it in the bank rows.
   chainMultiplierStep: 0.2,       // multiplier added per confirmed word in the chain (x1, x1.2, x1.4, ...).
@@ -114,6 +116,8 @@ const CONFIG = {
   bankRowPulseScale: 1.35,       // multiplier. Peak scale of the multiplier and worth pulses in the equation row.
   bankRowPulseInDuration: 0.08,  // seconds. Ease-out up to the row pulse's peak.
   bankRowPulseOutDuration: 0.3,  // seconds. Ease back to rest after the row pulse's peak.
+  bankRowPulseFlashColor: "#ffffff", // hex. Worth's color at the peak of its pulse. Multiplier pulses do not glow.
+  bankRowPulseFlashFadeDuration: 0.5, // seconds. Worth pulse color fades from its peak back to rest over this, starting at the peak.
 
   // Global project font. Google Fonts is loaded in index.html; monospace is the fallback.
   fontFamily: "JetBrains Mono",

@@ -768,13 +768,15 @@ function createWebglRenderer() {
   let scoreVisible = true;
   let scoreDebugDot = false;
   let scoreRgb = [1, 1, 1];
+  let scoreFlashRgb = [1, 1, 1];       // scoreBankFlashColor: the overall total's pulse color at its peak
+  let rowFlashRgb = [1, 1, 1];         // bankRowPulseFlashColor: the worth's pulse color at its peak
   const scoreRowPairs = [];            // newest first
-  let scoreBeat = null;                // { start, inMs, outMs, depth, scale, numberPeak }
+  let scoreBeat = null;                // { start, inMs, outMs, fadeMs, lifeMs, depth, scale, flash, glow }
   // Recorded at each rebuild, for the tests only (read through debugScoreRuns): the runs' boxes and scales,
-  // and the beat's state (scale, depth, number brightness, elapsed time).
+  // and the beat's state (scale, depth, glow weight, elapsed time).
   const scoreRunBox = new Float64Array(5 * 128);
   let scoreRunCount = 0;
-  const scoreBeatState = new Float64Array([1, 0, 1, NaN]);
+  const scoreBeatState = new Float64Array([1, 0, 0, NaN]);
 
   const indexOf = (letter) => KEY_LETTERS.indexOf(letter);
   // Set when the renderer is ready. Until then no frame is requested: the game's frame state is not
@@ -1345,6 +1347,13 @@ function createWebglRenderer() {
   // cubic-bezier(0.25, 0.1, 0.25, 1).
   function updateScoreColors() {
     scoreRgb = webglHexToRgb(validHexColor(CONFIG.scoreColor, "#ffffff"));
+    scoreFlashRgb = webglHexToRgb(validHexColor(CONFIG.scoreBankFlashColor, "#fdcf09"));
+    rowFlashRgb = webglHexToRgb(validHexColor(CONFIG.bankRowPulseFlashColor, "#ffffff"));
+  }
+
+  // One color channel at glow weight t: the rest value at 0, the peak value at 1, linear between.
+  function glowChannel(rest, peak, t) {
+    return clamp(rest + (peak - rest) * t, 0, 1);
   }
 
   // One glyph quad: six vertices at scoreCpu[scoreWrite]. (x, y) is the center, hw and hh the half sizes.
@@ -1426,7 +1435,17 @@ function createWebglRenderer() {
   }
 
   function pulseRunning(pulse, now) {
-    return Boolean(pulse) && now - pulse.start < pulse.inMs + pulse.outMs;
+    return Boolean(pulse) && now - pulse.start < pulse.lifeMs;
+  }
+
+  // A pulse's color weight now (0 = rest, 1 = peak): ease-out up to the peak over inMs (as the scale), then a
+  // fade back to rest over fadeMs that starts at the peak. Only a pulse with glow has a color weight.
+  function pulseGlowAt(pulse, now) {
+    if (!pulse || !pulse.glow) return 0;
+    const el = now - pulse.start;
+    if (el < pulse.inMs) return cubicBezierEase(0, 0, 0.58, 1, pulse.inMs > 0 ? el / pulse.inMs : 1);
+    if (el >= pulse.inMs + pulse.fadeMs) return 0;
+    return 1 - cubicBezierEase(0.25, 0.1, 0.25, 1, (el - pulse.inMs) / pulse.fadeMs);
   }
 
   // Rebuilds the score number, the origin dot and the bank rows at time `now`. It runs when the text or a
@@ -1456,31 +1475,32 @@ function createWebglRenderer() {
     const originY = Number(CONFIG.scoreBankBeatOriginY) || 0;
     let animating = false;
 
-    // The overall number's beat: scale and depth about its origin, and its own brightness.
-    let beatScale = 1, beatDepth = 0, numberBrightness = 1;
+    // The overall number's beat: scale and depth about its origin, and its color weight (yellow at the peak).
+    // A beat with no resting brightness is skipped: its color weight stays 0.
+    let beatScale = 1, beatDepth = 0, beatGlow = 0, beatFlash = 1;
     if (scoreBeat) {
       const el = now - scoreBeat.start;
-      if (el >= scoreBeat.inMs + scoreBeat.outMs) {
+      if (el >= scoreBeat.lifeMs) {
         scoreBeat = null;
       } else {
         animating = true;
+        beatFlash = scoreBeat.flash;
         if (el < scoreBeat.inMs) {
           const e = cubicBezierEase(0, 0, 0.58, 1, scoreBeat.inMs > 0 ? el / scoreBeat.inMs : 1);
           beatScale = 1 + (scoreBeat.scale - 1) * e;
           beatDepth = scoreBeat.depth * e;
-          numberBrightness = 1 + (scoreBeat.numberPeak - 1) * e;
-        } else {
+        } else if (el < scoreBeat.inMs + scoreBeat.outMs) {
           const e = cubicBezierEase(0.25, 0.1, 0.25, 1, (el - scoreBeat.inMs) / scoreBeat.outMs);
           beatScale = scoreBeat.scale + (1 - scoreBeat.scale) * e;
           beatDepth = scoreBeat.depth * (1 - e);
-          numberBrightness = scoreBeat.numberPeak + (1 - scoreBeat.numberPeak) * e;
         }
+        if (rest > 0) beatGlow = pulseGlowAt(scoreBeat, now);
       }
     }
 
     scoreBeatState[0] = beatScale;
     scoreBeatState[1] = beatDepth;
-    scoreBeatState[2] = numberBrightness;
+    scoreBeatState[2] = beatGlow;
     scoreBeatState[3] = scoreBeat ? now - scoreBeat.start : NaN;
 
     // Room for every glyph: the number, and per pair the equation (base, " × ", mult, " = ", worth).
@@ -1493,9 +1513,9 @@ function createWebglRenderer() {
     if (need > scoreCpu.length) scoreCpu = new Float32Array(Math.max(need, scoreCpu.length * 2));
 
     scoreWrite = 0;
-    const numberR = clamp(scoreRgb[0] * rest * numberBrightness, 0, 1);
-    const numberG = clamp(scoreRgb[1] * rest * numberBrightness, 0, 1);
-    const numberB = clamp(scoreRgb[2] * rest * numberBrightness, 0, 1);
+    const numberR = glowChannel(scoreRgb[0] * rest, scoreFlashRgb[0] * beatFlash, beatGlow);
+    const numberG = glowChannel(scoreRgb[1] * rest, scoreFlashRgb[1] * beatFlash, beatGlow);
+    const numberB = glowChannel(scoreRgb[2] * rest, scoreFlashRgb[2] * beatFlash, beatGlow);
     const numberWidth = measureRun(scoreText, atlas, size);
     writeRun(scoreText, cx - numberWidth / 2, cy, cz + beatDepth, size, beatScale,
       cx + originX, cy + originY, numberR, numberG, numberB, 1, atlas);
@@ -1550,7 +1570,12 @@ function createWebglRenderer() {
       const worthX = worthStart + slotWorth - wWorth;
       const worthScale = pulseScaleAt(q.worth, now);
       if (pulseRunning(q.worth, now)) animating = true;
-      writeRun(p.worth, worthX, eqY, cz, rowSize, worthScale, worthX + wWorth / 2, eqY, rowR, rowG, rowB, rowAlpha, atlas);
+      // The worth's glow: white at its peak, fading back to the row color (no glow while the score is unlit).
+      const worthGlow = rest > 0 ? pulseGlowAt(q.worth, now) : 0;
+      const worthR = glowChannel(rowR, rowFlashRgb[0], worthGlow);
+      const worthG = glowChannel(rowG, rowFlashRgb[1], worthGlow);
+      const worthB = glowChannel(rowB, rowFlashRgb[2], worthGlow);
+      writeRun(p.worth, worthX, eqY, cz, rowSize, worthScale, worthX + wWorth / 2, eqY, worthR, worthG, worthB, rowAlpha, atlas);
     }
 
     // The origin dot: a 7 px green disc at the origin (the CSS dot is 7 px wide, border-radius 50%).
@@ -1975,7 +2000,8 @@ function createWebglRenderer() {
     },
 
     // The overall number's beat, as triggerScoreBankBeat's keyframes: out over the in duration (ease-out),
-    // back over the out duration (ease). A new beat restarts from rest.
+    // back over the out duration (ease). Its color goes to scoreBankFlashColor at the peak and fades back to
+    // rest over scoreBankFlashFadeDuration. A new beat restarts from rest.
     playScoreBeat() {
       if (!CONFIG.scoreEnabled) {
         renderer.resetScoreBeat(true);
@@ -1983,23 +2009,23 @@ function createWebglRenderer() {
       }
       const inMs = Math.max(0, Number(CONFIG.scoreBankBeatInDuration) || 0) * 1000;
       const outMs = Math.max(0, Number(CONFIG.scoreBankBeatOutDuration) || 0) * 1000;
+      const fadeMs = Math.max(0, Number(CONFIG.scoreBankFlashFadeDuration) || 0) * 1000;
       scoreBeat = null;
-      if (inMs + outMs <= 0) {
+      if (inMs + Math.max(outMs, fadeMs) <= 0) {
         scoreDirty = true;
         markDirty();
         return;
       }
-      // The container's brightness multiplies the number's own, so the number's peak is scaled to reach
-      // the configured flash overall. Without a resting brightness the flash is skipped.
-      const rest = clamp(CONFIG.scoreBrightness, 0, 1);
-      const flash = Math.max(0, Number(CONFIG.scoreBankFlashBrightness) || 0);
       scoreBeat = {
         start: performance.now(),
         inMs,
         outMs,
+        fadeMs,
+        lifeMs: inMs + Math.max(outMs, fadeMs),
         depth: Number(CONFIG.scoreBankBeatDepth) || 0,
         scale: Math.max(0.01, Number(CONFIG.scoreBankBeatScale) || 1),
-        numberPeak: rest > 0 ? flash / rest : 1
+        flash: Math.max(0, Number(CONFIG.scoreBankFlashBrightness) || 0),
+        glow: true
       };
       scoreDirty = true;
       markDirty();
@@ -2033,17 +2059,23 @@ function createWebglRenderer() {
       markDirty();
     },
 
-    // A row part's pulse: it scales about its own center; a new pulse restarts it.
+    // A row part's pulse: it scales about its own center; a new pulse restarts it. The worth also glows
+    // (bankRowPulseFlashColor at the peak, fading back over bankRowPulseFlashFadeDuration); the multiplier does not.
     pulseRowPart(handle, part) {
       if (!handle || !Object.prototype.hasOwnProperty.call(handle.pulses, part)) return;
       const inMs = Math.max(0, Number(CONFIG.bankRowPulseInDuration) || 0) * 1000;
       const outMs = Math.max(0, Number(CONFIG.bankRowPulseOutDuration) || 0) * 1000;
-      if (inMs + outMs <= 0) return;
+      const glow = part === "worth";
+      const fadeMs = glow ? Math.max(0, Number(CONFIG.bankRowPulseFlashFadeDuration) || 0) * 1000 : 0;
+      if (inMs + Math.max(outMs, fadeMs) <= 0) return;
       handle.pulses[part] = {
         start: performance.now(),
         inMs,
         outMs,
-        peak: Math.max(0.01, Number(CONFIG.bankRowPulseScale) || 1)
+        fadeMs,
+        lifeMs: inMs + Math.max(outMs, fadeMs),
+        peak: Math.max(0.01, Number(CONFIG.bankRowPulseScale) || 1),
+        glow
       };
       scoreDirty = true;
       markDirty();
@@ -2190,7 +2222,7 @@ function createWebglRenderer() {
       }
       return {
         runs,
-        beat: { scale: scoreBeatState[0], depth: scoreBeatState[1], numberBrightness: scoreBeatState[2], elapsed: scoreBeatState[3] }
+        beat: { scale: scoreBeatState[0], depth: scoreBeatState[1], glow: scoreBeatState[2], elapsed: scoreBeatState[3] }
       };
     },
 
