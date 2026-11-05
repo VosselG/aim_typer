@@ -39,7 +39,7 @@ const CONFIG = {
   straightLineEnabled: true,
   wordBankingEnabled: true, // true = successful stroke points bank when the current word completes.
   perfectWordStackingEnabled: true, // true = perfectly connected words stay on screen and stack until a line breaks. Needs straightLineEnabled and wordBankingEnabled.
-  wordBankConsumeRate: 20, // aim-line angular degrees consumed per second.
+  wordBankConsumeRate: 30, // aim-line angular degrees consumed per second.
   consumptionHeadOpacity: 1.0, // 0-1. Brightness of the leading point on the edge of a consuming aim line.
   consumptionHeadLength: 1.5,  // degrees. Angular length of the bright leading point.
   keyOutlinePoints: 1,         // points each clicked key outline adds when the eating reaches it.
