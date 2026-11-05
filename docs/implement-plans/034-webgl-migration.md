@@ -899,3 +899,106 @@ Command: `run.ps1 -Root <game folder> -Label game-baseline-step1 -DeadlineSecond
 - The Browser preview tab is closed, so the pane is closed too.
 - No `firefox.exe` with `aim_typer_033` in its command line is running. `%TEMP%\aim_typer_033` does not exist.
 - The user's own Firefox was not touched. No other process was stopped.
+
+
+## Verification — step 2
+
+Status: **done, except the `innerWidth` 0 check and the user's play check.** Version `0.12.2` (patch, no visible change intended). Nothing committed.
+
+### Done
+
+- **7.1 task 1, layout comparison (before the switch):** `computeKeyLayout` added, copied exactly from section 7.1. Compared with the DOM measurement from the old `warpKeys()` at eight viewport widths, after a fresh load. Each run compares 26 letters × 20 fields (520 comparisons).
+- **7.1 task 2:** `warpKeys()` now uses `computeKeyLayout`. `restingKeyLayoutBox()` is removed. `warpKeys()` no longer calls `getBoundingClientRect` or `getComputedStyle`, and no longer clears pops or unrotates the world. It still writes the `--warp-*` values, because the CSS renderer still draws keys.
+- **7.1 task 3:** `warpKeys()` returns early when `innerWidth` is 0. Not tested; see Not done.
+- **Rules file:** the line for "Key geometry is calculated from CONFIG and the viewport, never measured from the page" replaces "When recalculating the keyboard curve…".
+
+### 7.1 result: DOM `warpKeys()` vs `computeKeyLayout(innerWidth)`
+
+Tolerance: 0.05 px and 0.01°.
+
+| Viewport (innerWidth × innerHeight) | Worst difference | Field and letter |
+| --- | --- | --- |
+| 1920 × 1080 | 0.0111 px | `hit.cx`, a |
+| 1600 × 900 | 0.0111 px | `hit.cx`, a |
+| 1280 × 843 | 0.0111 px | `hit.cx`, a |
+| 1000 × 800 | 0.0111 px | `hit.cx`, a |
+| 721 × 800 | 0.0056 px | `hit.cx`, l |
+| 720 × 800 | 0.0069 px | `hit.cx`, m |
+| 500 × 800 | 0.0050 px | `hit.cx`, l |
+| 360 × 740 | 0.0106 px | `hit.cx`, a |
+
+- **Largest difference by field, across all eight widths:** position fields 0.0111 px (`hit.cx`); `hit.cy` 0.0019 px; `warpZ` and `hit.cz` 0.0077 px; yaw 0.0025°; pitch 0°; normals 0.00004 or less.
+- **Within limits:** every field is inside 0.05 px and 0.01°.
+- **1920, 1600, 1280 and 1000 are the same geometry.** The world width is capped at 820 px, so these four widths test one layout. The narrow widths test the 720 px breakpoint and the narrower world.
+- **Pane sizes were exact:** `innerWidth` matched each requested width.
+
+### 7.3 Pop against the browser's own transition (before the CSS transition was removed)
+
+- **Run:** `tools/measure/pop_check.js` through `run.ps1 -Harness`, in Firefox 159, 1280×843, temporary profile. The fourth Firefox run is the valid one. Earlier runs in the Browser pane and the first two Firefox runs are not reported: the pane's frames arrive irregularly, and in my first sequences the interruptions were placed wrongly.
+- **Method:** the CSS transition is read from `getComputedStyle` (translation projected on the key normal). The JS model is `keyPopDistanceAt`, started at the transition's own `startTime`. Each change waits for the frame where its transition starts.
+- **"Interrupted at 30%"** means 30% of the duration (time), measured from the change that starts the motion to the interrupting change.
+- **Allowed:** 0.5 px.
+
+| Key | Phase | Samples | Max difference (px) | Interrupted at |
+| --- | --- | --- | --- | --- |
+| g | pop out | 96 | 0.0015 | |
+| g | return, before interruption | 17 | 0.0021 | |
+| g | return interrupted, pop out | 17 | 0.1150 | 0.308 |
+| g | pop out interrupted, return | 96 | 0.0428 | 0.300 |
+| q | pop out | 94 | 0.0016 | |
+| q | return, before interruption | 17 | 0.0014 | |
+| q | return interrupted, pop out | 17 | 0.2298 | 0.300 |
+| q | pop out interrupted, return | 48 | 0.1325 | 0.300 |
+
+- **Worst:** 0.2298 px, within the 0.5 px limit. The sideways residual was at most 0.0001 px.
+- **Reversals** (the two interrupted phases) show the largest differences. Both are still inside the limit.
+
+### 7.2 The switch to JavaScript pop
+
+- `updateKeyDimming()` calls `setKeyPopTarget` for each letter. The active proxy no longer has its own target. It takes its base key's offset in `renderKeyPops()`.
+- `renderKeyPops()` writes `--pop-x/y/z` only for keys that are moving, and once more for each key after its pop settles. It stops its own `requestAnimationFrame` loop when nothing moves. It also runs once directly from `updateKeyDimming()`, so a target change shows on the same call.
+- `.key { transition: transform }` is removed. Its root variable `--key-pop-duration` and the `applyConfig()` line that set it are removed too, since nothing reads them. `clearKeyPopOffsets()` is removed; nothing calls it after the `warpKeys()` change.
+- Rules: the pop rule line is added (`Pop timing is calculated in JavaScript…`).
+
+### 7.3 After the switch (Firefox, `tools/measure/pop_after_check.js`, one valid run)
+
+Same sequence as before, with the writer checked against the model at each sample.
+
+| Key | Phase | Max difference (px) |
+| --- | --- | --- |
+| g | pop out | 0 |
+| g | return interrupted at 30%, pop out | 0 |
+| g | pop out interrupted at 30%, return | 0.1613 |
+| q | pop out | 0 |
+| q | return interrupted at 30%, pop out | 0 |
+| q | pop out interrupted at 30%, return | 0.0593 |
+
+- **Interruptions:** at 0.308, 0.300, 0.300, 0.316 and 0.300 of the duration.
+- **CSS transitions left on the keys:** 0 for both keys.
+- **Frame loop:** running while a pop moves, stopped after it settles.
+- **Offset after settling:** 0 for both keys.
+- **Active proxy minus base key offset:** 0 for both keys.
+- **Likely cause of the 0.16 px:** the writer and the sampler each read `performance.now()`, so they can be one clock tick apart. On the final return the offset changes by about 0.16 px per ms. I have not confirmed the timer resolution, so this is a likely explanation, not a verified one. It is inside the 0.5 px limit.
+
+### Layout after the switch (Firefox, `tools/measure/layout_check.js`)
+
+- `warpKeys()` output equals `computeKeyLayout(innerWidth)` exactly at 1280×843 (worst difference 0, 520 comparisons). The before-switch comparison above is the proof of equivalence to the old DOM measurement.
+
+### Not done
+
+- **`innerWidth` 0 check:** not run. The Browser pane is closed, and the Firefox window has a non-zero width.
+- **Play check:** the user should play the CSS build and compare the pop feel and repeated letters with the previous version.
+- **Golden replay:** not applicable until step 3.
+
+### Deviations and notes
+
+1. The 7.3 test was rewritten four times. The valid run is the last one, and only its numbers are reported.
+2. The after-switch check replaces the transition comparison, which no longer applies. It checks the writer against the model directly.
+3. The active proxy now follows its base key's offset, as task 3 asks. The proxy only draws when it is the next letter, so no visible change is expected.
+4. `--key-pop-duration` and `clearKeyPopOffsets()` were removed as unused.
+
+### Cleanup (checked)
+
+- The run.ps1 Firefox windows were closed by the script. No `firefox.exe` with `aim_typer_033` remains, and `%TEMP%im_typer_033` is gone.
+- Nothing listens on 8765, 8766 or 8767. The pane is closed and its viewport reset.
+- The user's own Firefox was not touched.

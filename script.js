@@ -640,6 +640,74 @@ function localNormalFromWarp(pitchDegrees, yawDegrees) {
   };
 }
 
+function computeKeyLayout(viewportWidth) {
+  const small = viewportWidth <= 720;
+  const scenePadding = small ? 8 : 18;
+  const gap = small ? 4 : 6;
+  const keyHeight = small ? 50 : 60;
+  const wordGap = small ? 32 : 48;
+  const worldWidth = Math.min(820, Math.max(0, viewportWidth - scenePadding * 2));
+  const wordHeight = Math.min(54, Math.max(28, viewportWidth * 0.04));
+  const rows = [
+    { letters: "qwertyuiop", padding: 0 },
+    { letters: "asdfghjkl", padding: 0.0475 * worldWidth },
+    { letters: "zxcvbnm", padding: 0.1425 * worldWidth }
+  ];
+  const keyboardHeight = keyHeight * 3 + gap * 2;
+  const worldHeight = wordHeight + wordGap + keyboardHeight;
+  const keyboardCenterY = worldHeight / 2 - keyboardHeight / 2;
+  const halfWidth = worldWidth / 2 || 1;
+  const halfHeight = keyboardHeight / 2 || 1;
+  const keys = new Map();
+
+  rows.forEach((row, rowIndex) => {
+    const count = row.letters.length;
+    const keyWidth = Math.max(0, (worldWidth - row.padding * 2 - gap * (count - 1)) / count);
+    [...row.letters].forEach((letter, index) => {
+      const cx = -worldWidth / 2 + row.padding + index * (keyWidth + gap) + keyWidth / 2;
+      const cy = keyboardCenterY + (rowIndex - 1) * (keyHeight + gap);
+      const nx = clamp(cx / halfWidth, -1, 1);
+      const ny = clamp((cy - keyboardCenterY) / halfHeight, -1, 1);
+      const yaw = -nx * CONFIG.horizontalWarp;
+      const pitch = ny * CONFIG.verticalWarp;
+      const warpZ =
+        Math.pow(Math.abs(nx), CONFIG.curvePower) * CONFIG.horizontalDepth +
+        Math.pow(Math.abs(ny), CONFIG.curvePower) * CONFIG.verticalDepth;
+      const normal = localNormalFromWarp(pitch, yaw);
+      const sinYaw = Math.sin(degreesToRadians(yaw));
+      const cosYaw = Math.cos(degreesToRadians(yaw));
+      const sinPitch = Math.sin(degreesToRadians(pitch));
+      const cosPitch = Math.cos(degreesToRadians(pitch));
+      keys.set(letter, {
+        warpZ,
+        pitch,
+        yaw,
+        normalX: normal.x,
+        normalY: normal.y,
+        normalZ: normal.z,
+        hitModel: {
+          cx,
+          cy,
+          cz: warpZ,
+          ux: cosYaw,
+          uy: sinYaw * sinPitch,
+          uz: -sinYaw * cosPitch,
+          vx: 0,
+          vy: cosPitch,
+          vz: sinPitch,
+          nx: normal.x,
+          ny: normal.y,
+          nz: normal.z,
+          halfWidth: keyWidth / 2,
+          halfHeight: keyHeight / 2
+        }
+      });
+    });
+  });
+
+  return { keys, worldWidth, worldHeight, wordHeight, keyboardHeight };
+}
+
 function setRawPopOffset(key, x, y, z) {
   if (!key) return;
   key.style.setProperty("--pop-x", `${x}px`);
@@ -665,8 +733,101 @@ function setKeyPopDistance(key, distance) {
   );
 }
 
-function clearKeyPopOffsets() {
-  [...letterKeys, ...activeKeys].forEach((key) => setRawPopOffset(key, 0, 0, 0));
+// CSS "ease-out" is cubic-bezier(0, 0, 0.58, 1); "ease" is cubic-bezier(0.25, 0.1, 0.25, 1).
+function cubicBezierEase(x1, y1, x2, y2, t) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  let u = t;
+  for (let i = 0; i < 8; i += 1) {
+    const inverse = 1 - u;
+    const x = 3 * inverse * inverse * u * x1 + 3 * inverse * u * u * x2 + u * u * u - t;
+    const dx = 3 * inverse * inverse * x1 + 6 * inverse * u * (x2 - x1) + 3 * u * u * (1 - x2);
+    if (Math.abs(x) < 1e-6 || Math.abs(dx) < 1e-6) break;
+    u = clamp(u - x / dx, 0, 1);
+  }
+  const inverse = 1 - u;
+  return 3 * inverse * inverse * u * y1 + 3 * inverse * u * u * y2 + u * u * u;
+}
+
+const easeOut = (t) => cubicBezierEase(0, 0, 0.58, 1, t);
+
+const keyPopStates = new Map();
+const letterKeyByLetter = new Map(letterKeys.map((key) => [key.dataset.key, key]));
+let keyPopFrameId = 0;
+
+function keyPopDistanceAt(letter, now) {
+  const state = keyPopStates.get(letter);
+  if (!state) return 0;
+  if (state.duration <= 0 || now >= state.startTime + state.duration) return state.end;
+  const t = Math.max(0, now - state.startTime) / state.duration;
+  return state.start + (state.end - state.start) * easeOut(t);
+}
+
+// Follows the CSS transition rules, including the shortened duration when a
+// running transition is sent back to where it started.
+function setKeyPopTarget(letter, target, now) {
+  const state = keyPopStates.get(letter);
+  const baseDuration = Math.max(0, Number(CONFIG.keyPopDuration) || 0) * 1000;
+  if (!state) {
+    keyPopStates.set(letter, {
+      start: 0, end: target, startTime: now,
+      duration: target === 0 ? 0 : baseDuration,
+      reversingStart: 0, reversingFactor: 1
+    });
+    return;
+  }
+  if (state.end === target) return;
+
+  const current = keyPopDistanceAt(letter, now);
+  const running = state.duration > 0 && now < state.startTime + state.duration;
+  if (running && target === state.reversingStart) {
+    const t = Math.max(0, now - state.startTime) / state.duration;
+    const factor = clamp(
+      Math.abs(easeOut(t) * state.reversingFactor + (1 - state.reversingFactor)),
+      0,
+      1
+    );
+    keyPopStates.set(letter, {
+      start: current, end: target, startTime: now,
+      duration: baseDuration * factor,
+      reversingStart: state.end, reversingFactor: factor
+    });
+    return;
+  }
+
+  keyPopStates.set(letter, {
+    start: current, end: target, startTime: now, duration: baseDuration,
+    reversingStart: current, reversingFactor: 1
+  });
+}
+
+// Writes the pop offsets of keys that are moving, and stops itself when none are.
+// A key is written once more after its pop ends, so it lands exactly on its target.
+// The active proxy uses the same distance as its base key.
+function renderKeyPops() {
+  if (keyPopFrameId) {
+    window.cancelAnimationFrame(keyPopFrameId);
+    keyPopFrameId = 0;
+  }
+
+  const now = performance.now();
+  let animating = false;
+  keyPopStates.forEach((state, letter) => {
+    const moving = state.duration > 0 && now < state.startTime + state.duration;
+    if (!moving && state.settled) return;
+
+    const distance = keyPopDistanceAt(letter, now);
+    setKeyPopDistance(letterKeyByLetter.get(letter), distance);
+    setKeyPopDistance(activeKeyByLetter.get(letter), distance);
+
+    if (moving) {
+      animating = true;
+    } else {
+      state.settled = true;
+    }
+  });
+
+  if (animating) keyPopFrameId = window.requestAnimationFrame(renderKeyPops);
 }
 
 function updateKeyDimming() {
@@ -675,6 +836,7 @@ function updateKeyDimming() {
   const followingLetter = word[typed.length + 1] || null;
   const fullPop = Math.max(0, Number(CONFIG.keyPopDepth) || 0);
   const previewPop = fullPop * clamp(CONFIG.followingPopRatio, 0, 1);
+  const now = performance.now();
 
   letterKeys.forEach((key) => {
     const letter = key.dataset.key;
@@ -685,15 +847,15 @@ function updateKeyDimming() {
     key.classList.remove("future-letter");
     key.classList.toggle("dimmed", !isNext && !isFollowing);
     key.classList.remove("hover-target");
-    setKeyPopDistance(key, isNext ? fullPop : (isFollowing ? previewPop : 0));
+    setKeyPopTarget(letter, isNext ? fullPop : (isFollowing ? previewPop : 0), now);
 
     const activeProxy = activeKeyByLetter.get(letter);
     if (activeProxy) {
       activeProxy.classList.toggle("next-letter", isNext);
       activeProxy.classList.remove("hover-target");
-      setKeyPopDistance(activeProxy, isNext ? fullPop : 0);
     }
   });
+  renderKeyPops();
 
   hoveredTargetLetter = null;
   scheduleTargetHoverUpdate(true);
@@ -3715,111 +3877,28 @@ function copyWarpToOverlays(letter, z, pitch, yaw) {
   });
 }
 
-// Resting layout box of a key (no warp, no pop) in viewport px, found from its
-// row. Keys share a row evenly (flex: 1 1 0). offsetLeft/offsetTop are not used
-// because a 3D row can be the key's offset parent, which drops the row's own
-// position inside the keyboard.
-function restingKeyLayoutBox(key) {
-  const row = key.parentElement;
-  const rowRect = row.getBoundingClientRect();
-  const rowStyle = window.getComputedStyle(row);
-  const paddingLeft = parseFloat(rowStyle.paddingLeft) || 0;
-  const paddingRight = parseFloat(rowStyle.paddingRight) || 0;
-  const gap = parseFloat(rowStyle.columnGap) || 0;
-  const count = Math.max(1, row.children.length);
-  const index = Math.max(0, Array.prototype.indexOf.call(row.children, key));
-  const keyWidth = Math.max(
-    0,
-    (rowRect.width - paddingLeft - paddingRight - gap * (count - 1)) / count
-  );
-
-  return {
-    centerX: rowRect.left + paddingLeft + index * (keyWidth + gap) + keyWidth / 2,
-    centerY: rowRect.top + rowRect.height / 2,
-    halfWidth: keyWidth / 2,
-    halfHeight: rowRect.height / 2
-  };
-}
-
+// Key geometry comes from CONFIG and the viewport (computeKeyLayout), never from
+// measuring the page. The CSS still receives the same warp values as custom properties.
 function warpKeys() {
-  // Measure only the base keyboard curve. Active/preview pop displacement is
-  // removed temporarily so it can never feed back into curvature calculation.
-  clearKeyPopOffsets();
+  // innerWidth is 0 while the browser pane is hidden. Keep the previous layout
+  // and recompute on the next resize.
+  if (!(window.innerWidth > 0)) return;
 
-  // Temporarily measure with the world unrotated so the keyboard curve never
-  // changes merely because the player is looking around.
-  const previousTransform = world.style.transform;
-  world.style.transform = "none";
-
-  const keyboardRect = keyboard.getBoundingClientRect();
-  const centerX = keyboardRect.left + keyboardRect.width / 2;
-  const centerY = keyboardRect.top + keyboardRect.height / 2;
-  const halfWidth = keyboardRect.width / 2 || 1;
-  const halfHeight = keyboardRect.height / 2 || 1;
-  const worldRect = world.getBoundingClientRect();
-  const worldCenterX = worldRect.left + worldRect.width / 2;
-  const worldCenterY = worldRect.top + worldRect.height / 2;
+  const layout = computeKeyLayout(window.innerWidth).keys;
 
   letterKeys.forEach((key) => {
-    const rect = key.getBoundingClientRect();
-    const keyCenterX = rect.left + rect.width / 2;
-    const keyCenterY = rect.top + rect.height / 2;
+    const letter = key.dataset.key;
+    const geometry = layout.get(letter);
+    if (!geometry) return;
 
-    const nx = clamp((keyCenterX - centerX) / halfWidth, -1, 1);
-    const ny = clamp((keyCenterY - centerY) / halfHeight, -1, 1);
+    keyGeometryByLetter.set(letter, geometry);
 
-    const keyYaw = -nx * CONFIG.horizontalWarp;
-    const keyPitch = ny * CONFIG.verticalWarp;
+    key.style.setProperty("--warp-z", `${geometry.warpZ}px`);
+    key.style.setProperty("--warp-pitch", `${geometry.pitch}deg`);
+    key.style.setProperty("--warp-yaw", `${geometry.yaw}deg`);
 
-    const xDepth = Math.pow(Math.abs(nx), CONFIG.curvePower) * CONFIG.horizontalDepth;
-    const yDepth = Math.pow(Math.abs(ny), CONFIG.curvePower) * CONFIG.verticalDepth;
-    const z = xDepth + yDepth;
-    const normal = localNormalFromWarp(keyPitch, keyYaw);
-
-    // Resting face of the key in world space (relative to the world center),
-    // used only to draw aim lines exactly to and from the key edges.
-    const keyYawRadians = degreesToRadians(keyYaw);
-    const keyPitchRadians = degreesToRadians(keyPitch);
-    const sinYaw = Math.sin(keyYawRadians);
-    const cosYaw = Math.cos(keyYawRadians);
-    const sinPitch = Math.sin(keyPitchRadians);
-    const cosPitch = Math.cos(keyPitchRadians);
-    const layoutBox = restingKeyLayoutBox(key);
-    const hitModel = {
-      cx: layoutBox.centerX - worldCenterX,
-      cy: layoutBox.centerY - worldCenterY,
-      cz: z,
-      ux: cosYaw,
-      uy: sinYaw * sinPitch,
-      uz: -sinYaw * cosPitch,
-      vx: 0,
-      vy: cosPitch,
-      vz: sinPitch,
-      nx: normal.x,
-      ny: normal.y,
-      nz: normal.z,
-      halfWidth: layoutBox.halfWidth,
-      halfHeight: layoutBox.halfHeight
-    };
-
-    keyGeometryByLetter.set(key.dataset.key, {
-      warpZ: z,
-      pitch: keyPitch,
-      yaw: keyYaw,
-      normalX: normal.x,
-      normalY: normal.y,
-      normalZ: normal.z,
-      hitModel
-    });
-
-    key.style.setProperty("--warp-z", `${z}px`);
-    key.style.setProperty("--warp-pitch", `${keyPitch}deg`);
-    key.style.setProperty("--warp-yaw", `${keyYaw}deg`);
-
-    copyWarpToOverlays(key.dataset.key, z, keyPitch, keyYaw);
+    copyWarpToOverlays(letter, geometry.warpZ, geometry.pitch, geometry.yaw);
   });
-
-  world.style.transform = previousTransform;
 
   // Restore the current active/preview states using the freshly calculated
   // local normals.
@@ -3872,7 +3951,6 @@ function applyConfig() {
 
   root.style.setProperty("--perspective", `${CONFIG.perspective}px`);
   root.style.setProperty("--camera-z", `${CONFIG.perspective}px`);
-  root.style.setProperty("--key-pop-duration", `${Math.max(0, CONFIG.keyPopDuration)}s`);
 
   root.style.setProperty("--font-family", cssFontFamily(CONFIG.fontFamily));
   root.style.setProperty("--score-font-family", cssFontFamily(CONFIG.scoreFontFamily));

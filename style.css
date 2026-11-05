@@ -6,7 +6,6 @@
   font-family: var(--font-family);
   --perspective: 600px;
   --camera-z: 600px;
-  --key-pop-duration: 0.25s;
 
   --inactive-key-color: #0d0d0d;
   --future-key-color: #404040;
@@ -208,7 +207,6 @@ button {
   --pop-y: 0px;
   --pop-z: 0px;
   transform: translate3d(var(--pop-x), var(--pop-y), calc(var(--warp-z) + var(--pop-z))) rotateX(var(--warp-pitch)) rotateY(var(--warp-yaw));
-  transition: transform var(--key-pop-duration) ease-out;
   will-change: transform;
   position: relative;
   overflow: visible;

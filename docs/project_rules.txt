@@ -64,6 +64,7 @@ Words and typing logic
 - Pop distance is measured as a consistent vector magnitude for every key; curvature angle must not change the configured distance.
 - When the active key is clicked correctly, it eases back along the exact inverse of its protrusion path.
 - Pop-out and return use ease-out motion.
+- Pop timing is calculated in JavaScript and follows the CSS ease-out curve and reversal rules.
 - Never implement pop by appending transforms repeatedly; calculate final offsets from cached base geometry so repeated letters cannot accumulate drift.
 - keyPopDuration is configurable and currently defaults to 0.25 seconds.
 
@@ -143,7 +144,7 @@ Removed features
 - Never flatten a keyboard layer to force visual stacking; flattening destroys the visible per-key Z-depth/rotation curvature. Avoid flattening/grouping properties such as isolation:isolate on these 3D layers.
 - The keyboard bend is a core visual/interaction behavior and must remain visibly 3D after any rendering-layer change.
 - Key pop displacement must be calculated from cached per-key base geometry (`warpZ`, pitch, yaw, and local outward normal) and must not be allowed to influence future curvature measurement.
-- When recalculating the keyboard curve, temporarily clear active/preview pop offsets, derive normals from the base curve, then restore current target states.
+- Key geometry is calculated from CONFIG and the viewport, never measured from the page.
 
 Implementation plans
 --------------------
