@@ -42,7 +42,7 @@ const CONFIG = {
   straightLineEnabled: true,
   wordBankingEnabled: true, // true = successful stroke points bank when the current word completes.
   perfectWordStackingEnabled: true, // true = perfectly connected words stay on screen and stack until a line breaks. Needs straightLineEnabled and wordBankingEnabled.
-  wordBankConsumeRate: 30, // aim-line angular degrees consumed per second.
+  wordBankConsumeRate: 50, // aim-line angular degrees consumed per second.
   consumptionHeadOpacity: 1.0, // 0-1. Brightness of the leading point on the edge of a consuming aim line.
   consumptionHeadLength: 1.5,  // degrees. Angular length of the bright leading point.
   keyOutlinePoints: 1,         // points each clicked key outline adds when the eating reaches it.
@@ -57,6 +57,7 @@ const CONFIG = {
   straightLineFlickBurstWindowMs: 150, // ms. Fastest raw movement window used for the burst shape.
   straightLineFlickBurstRatio: 0.75,   // 0-1. Fraction of total raw distance required inside the fastest window.
   straightLineFlickMinBurstDegrees: 1, // view degrees. Minimum movement inside the fastest window; 0 disables it.
+  straightLineCounterFlickDegrees: 1, // view degrees. How far the raw mouse may fall back from its furthest point along the stroke before the line breaks; 0 disables it.
   flickDebugEnabled: false,            // true = show the last five flick strokes; false = no debug work or history.
   straightLineMinStep: 0.01,      // minimum rendered angular movement (degrees) to count.
   straightLineSettleSpeed: 6,     // deg/s. Falling to/below this can resolve the single movement burst.
@@ -327,6 +328,8 @@ let lineRawQualified = false;
 let lineRawFinalEvaluated = false;
 let lineRawFinalPassed = false;
 let lineRawWasVisible = false;
+let lineCounterProjection = 0;
+let lineCounterPeak = 0;
 const FLICK_DEBUG_MAX_STROKES = 5;
 let flickDebugReadoutEl = null;
 let flickDebugEntries = [];
@@ -1183,6 +1186,8 @@ function resetRawFlickGate() {
 function resetStraightLineData() {
   lineReferenceDirX = 0;
   lineReferenceDirY = 0;
+  lineCounterProjection = 0;
+  lineCounterPeak = 0;
   lineLastValidDirX = 0;
   lineLastValidDirY = 0;
   lineHasBeenAboveSettleSpeed = false;
@@ -1371,6 +1376,8 @@ function beginTrackingFromDepartureSample(deltaYaw, deltaPitch, magnitude, now) 
   lineArmRawDirY = 0;
   lineReferenceDirX = dirX;
   lineReferenceDirY = dirY;
+  lineCounterProjection = 0;
+  lineCounterPeak = 0;
   lineLastValidDirX = dirX;
   lineLastValidDirY = dirY;
 
@@ -1436,6 +1443,13 @@ function rawBurstMinDegrees() {
 function rawSensitivity() {
   const numeric = Number(CONFIG.mouseSensitivity);
   return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
+}
+
+function counterFlickDegrees() {
+  const value = CONFIG.straightLineCounterFlickDegrees;
+  if (typeof value !== "number") return 1;
+  if (!Number.isFinite(value) || value < 0) return 1;
+  return value;
 }
 
 function rawFlickGateRequired() {
@@ -3739,6 +3753,28 @@ function runFrame(timestamp) {
   renderer.draw();
 }
 
+function recordCounterFlickMovement(event) {
+  if (!CONFIG.straightLineEnabled) return;
+  if (lineState !== LINE_STATE.TRACKING && lineState !== LINE_STATE.LANDED) return;
+
+  const degreesLimit = counterFlickDegrees();
+  if (degreesLimit === 0) return;
+
+  if (lineReferenceDirX === 0 && lineReferenceDirY === 0) return;
+
+  const rawX = Number(event?.movementX) || 0;
+  const rawY = Number(event?.movementY) || 0;
+  if (rawX === 0 && rawY === 0) return;
+
+  lineCounterProjection +=
+    (rawX * lineReferenceDirX + rawY * lineReferenceDirY) * rawSensitivity();
+  lineCounterPeak = Math.max(lineCounterPeak, lineCounterProjection);
+
+  if (lineCounterPeak - lineCounterProjection > degreesLimit) {
+    breakStraightLine("counter-flick", true);
+  }
+}
+
 // Mouse-look only. Physical keyboard input is intentionally unused.
 document.addEventListener("mousemove", (event) => {
   if (document.pointerLockElement !== scene) return;
@@ -3747,6 +3783,7 @@ document.addEventListener("mousemove", (event) => {
   // the previous flick cannot accidentally start the next scoring line.
   armStraightLineFromFreshInput(event);
   recordRawFlickMovement(event);
+  recordCounterFlickMovement(event);
 
   if (CONFIG.aimLerpEnabled) {
     targetCameraYaw = clamp(
