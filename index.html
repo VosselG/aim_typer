@@ -12,7 +12,18 @@
 <body>
   <main id="scene" class="scene" aria-label="aim_typer 3D aimer"></main>
   <div id="loadingScreen" class="loading-screen" aria-hidden="true"><div class="loading-screen-bar"><div class="loading-screen-fill"></div></div></div>
-  <div id="pauseScreen" class="pause-screen" aria-hidden="true">paused.</div>
+  <div id="pauseScreen" class="pause-screen" aria-hidden="true">
+    <div class="pause-title">paused.</div>
+    <div id="pausePanel" class="pause-panel">
+      <label class="pause-row" for="sensValue">sensitivity</label>
+      <select id="sensGame" aria-label="sensitivity game">
+        <option value="game">this game</option>
+        <option value="cs2">CS2</option>
+        <option value="valorant">Valorant</option>
+      </select>
+      <input id="sensValue" type="number" step="any" min="0" aria-label="sensitivity value" />
+    </div>
+  </div>
 
   <pre id="flickDebugReadout" class="flick-debug-readout" aria-hidden="true" hidden></pre>
 
@@ -50,5 +61,6 @@
   <script src="src/24-frame-loop.js"></script>
   <script src="src/25-input.js"></script>
   <script src="src/26-startup.js"></script>
+  <script src="src/27-pause-settings.js"></script>
 </body>
 </html>

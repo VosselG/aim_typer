@@ -22,6 +22,7 @@ function recordCounterFlickMovement(event) {
 
 // Pause (plan 055): a full freeze. Right click toggles it. See PAUSE in the rules.
 const pauseScreen = document.getElementById("pauseScreen");
+const pausePanel = document.getElementById("pausePanel");
 
 function pauseGame() {
   if (gamePaused) return;
@@ -32,14 +33,23 @@ function pauseGame() {
     const suspended = audioContext.suspend();
     if (suspended && typeof suspended.catch === "function") suspended.catch(() => {});
   }
-  if (pauseScreen) pauseScreen.classList.add("is-visible");
+  if (pauseScreen) {
+    pauseScreen.classList.add("is-visible");
+    pauseScreen.setAttribute("aria-hidden", "false");
+  }
+  refreshSensitivityInput();
+  // Free the mouse so the settings can be used. The pointerlockchange handler ignores this while paused.
+  if (document.pointerLockElement) document.exitPointerLock();
 }
 
 function resumeGame() {
   if (!gamePaused) return;
   gamePausedTotalMs += performance.now() - gamePauseStartedAt;
   gamePaused = false;
-  if (pauseScreen) pauseScreen.classList.remove("is-visible");
+  if (pauseScreen) {
+    pauseScreen.classList.remove("is-visible");
+    pauseScreen.setAttribute("aria-hidden", "true");
+  }
   audioClockOffset = -Infinity; // the audio clock stood still, so the locked offset must be measured again
   if (audioContext && audioContext.state === "suspended") {
     const resumed = audioContext.resume();
@@ -47,11 +57,6 @@ function resumeGame() {
   }
   resumeGameTimers();
   requestFrame();
-}
-
-function toggleGamePause() {
-  if (gamePaused) resumeGame();
-  else pauseGame();
 }
 
 // Mouse-look only. Physical keyboard input is intentionally unused.
@@ -104,6 +109,20 @@ document.addEventListener("mousemove", (event) => {
 document.addEventListener("mousedown", (event) => {
   // Without WebGL2 there is no game to play: the page only shows the message.
   if (renderer.kind !== "webgl") return;
+
+  // Paused: the mouse is free and the settings panel works like a normal page (its clicks are not cancelled).
+  // A right click anywhere resumes and takes the pointer lock again. Nothing else on the screen does anything.
+  if (gamePaused) {
+    if (event.button === 2) {
+      event.preventDefault();
+      resumeGame();
+      scene.requestPointerLock();
+    } else if (!(pausePanel && pausePanel.contains(event.target))) {
+      event.preventDefault();
+    }
+    return;
+  }
+
   event.preventDefault();
   ensureAudio();
 
@@ -112,13 +131,12 @@ document.addEventListener("mousedown", (event) => {
     return;
   }
 
-  // The right button pauses and resumes. It never fires at a key.
+  // The right button pauses. It never fires at a key.
   if (event.button === 2) {
-    toggleGamePause();
+    pauseGame();
     return;
   }
 
-  if (gamePaused) return;
   fireAtCrosshair();
 });
 
@@ -151,6 +169,8 @@ document.addEventListener("pointerlockchange", () => {
     return;
   }
 
+  // The pause releases the lock on purpose, and the game is frozen: do not break the aim line for that.
+  if (gamePaused) return;
   handleStraightLineInterruption("pointer-lock-loss");
 });
 

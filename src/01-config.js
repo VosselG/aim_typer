@@ -10,6 +10,7 @@ const CONFIG = {
   loadingWarmupSeconds: 1,         // seconds. The loading screen draws the whole scene for this long before it fades out, so the first seconds of play are not slow. 0 = no warm-up time (one GPU sync only).
   perspective: 600,          // px. Camera distance / field of view. Lower = stronger perspective.
   mouseSensitivity: 0.10,   // degrees per mouse movement unit.
+  mouseInputScale: 0.125,   // how much the browser scales mouse movement (Windows pointer speed 3 of 11 = 0.125, default speed = 1). Only used to convert sensitivities from other games on the pause screen.
   maxYaw: 64,                // max camera look left/right in degrees.
   maxPitch: 32,              // max camera look up/down in degrees.
   aimLerpEnabled: true,      // true/false. Smoothly ease the camera toward mouse input.
@@ -77,8 +78,9 @@ const CONFIG = {
   // Aim-line tick sound (procedural Web Audio).
   soundEnabled: true,            // true/false. Master toggle for all procedural sound.
   soundVolume: 0.02,             // 0-1. Peak loudness of one tick.
-  soundClickVolume: 0.25,        // 0-1. Peak loudness of the correct-click thud. Lower = lighter. It repeats a lot, so keep it soft.
-  soundClickPitchHz: 800,       // Hz. Low-pass cutoff of the correct-click thud. Lower = deeper and duller, higher = brighter (above about 2000 it starts to click again).
+  soundClickVolume: 0.8,        // 0-1. Peak loudness of the correct-click thud. Lower = lighter. It repeats a lot, so keep it soft.
+  soundClickPitchHz: 750,       // Hz. Low-pass cutoff of the correct-click thud. Lower = deeper and duller, higher = brighter (above about 2000 it starts to click again).
+  soundClickPitchVariation: 0,  // 0-1. Random +/- spread of the correct-click cutoff on every click (0.1 = up to 10% higher or lower). 0 = every click identical.
   soundClickDecayMs: 24,        // ms. How long the correct-click thud lasts (at most 50). Shorter = lighter and snappier.
   soundTickSpacingDegrees: 2,        // degrees of drawn line per tick at steady speed, so tick rate = line speed / this. Smaller = more ticks.
   soundTickPitchHz: 8000,        // Hz. Center frequency of the click (bandpass).

@@ -103,7 +103,7 @@ function playAimLineTick(startTime) {
 
 // The correct-click sound (plan 058): a light low "thud" made of noise. One layer of the shared noise buffer goes through
 // two low-pass filters in series (nothing bright is left) with a 1.5 ms soft attack, so it blends with the real mouse
-// click instead of adding a second high click on top. Fixed pitch, no random variation. It is scheduled just ahead of
+// click instead of adding a second high click on top. Fixed pitch unless soundClickPitchVariation is set (default 0). It is scheduled just ahead of
 // the audio clock (plan 057) so a lagging currentTime can never make it silent.
 function playCorrectClickSound() {
   if (!CONFIG.soundEnabled) return;
@@ -114,7 +114,9 @@ function playCorrectClickSound() {
   // The shared noise buffer is 60 ms long: soft attack (1.5 ms) plus decay must stay inside it, so the decay is at most 50 ms.
   const attackSeconds = 0.0015;
   const decaySeconds = Math.min(positiveNumber(CONFIG.soundClickDecayMs, 24, 2), 50) / 1000;
-  const cutoffHz = positiveNumber(CONFIG.soundClickPitchHz, 800, 100);
+  const pitchVariation = clamp(Number(CONFIG.soundClickPitchVariation) || 0, 0, 0.9);
+  const pitchSpread = 1 + (Math.random() * 2 - 1) * pitchVariation;
+  const cutoffHz = positiveNumber(CONFIG.soundClickPitchHz, 800, 100) * pitchSpread;
   // Never in the audio past (plan 057): currentTime can lag the audio that is being rendered, which would skip the
   // short envelopes and make the click silent. Same clock and headroom as the aim-line tick.
   const start = Math.max(audioClockNow(), context.currentTime) + SOUND_TICK_LEAD_SECONDS;

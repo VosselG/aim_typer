@@ -12,7 +12,7 @@ Project identity
 
 FILE LAYOUT
 -----------
-- index.html loads render/01 to render/08 and then src/01 to src/26, all as plain classic scripts.
+- index.html loads render/01 to render/08 and then src/01 to src/27, all as plain classic scripts.
 - The renderer files (render/) load first, in number order, and only declare functions and constants: they must not call any function at load time. render/08-webgl-renderer.js holds createWebglRenderer() as one function; it calls helper functions from src/ (for example clamp and validHexColor) while it is being created, which is why src/ files 03 to 05 load before src/06.
 - No modules, no bundler: everything stays in one shared global scope (the replay and measure tools rely on it).
 - The load order is the number order. It is the original statement order, except that the pure-function files 03 to 05 (helpers, key pops, score display) come before 06, because the renderer calls those helpers while it is being created.
@@ -45,6 +45,7 @@ FILE LAYOUT
   - 24 frame loop: frame loop
   - 25 input: counter-flick, mouse, click, pause, blur, resize listeners
   - 26 startup: the final start-up calls
+  - 27 pause settings: the sensitivity setting on the pause screen
 - Topic of each renderer file (render/):
   - 01 constants: file header comment, the WEBGL_* constants
   - 02 camera: webglViewProjection, webglScreenPoint, webglHexToRgb
@@ -118,6 +119,7 @@ Current 3D parameters
 ---------------------
 - perspective: 600
 - mouseSensitivity: 0.10
+- mouseInputScale: 0.125
 - maxYaw: 64
 - maxPitch: 32
 - aimLerpEnabled: true
@@ -348,10 +350,10 @@ ORCHESTRA HIT ON WORTH PULSE
 
 CORRECT CLICK SOUND
 -------------------
-- Every accepted correct click plays one light low "thud" made with Web Audio: a short burst of noise through two low-pass filters in series with a 1.5 ms soft attack. No oscillator, no bright transient and no audio files. It is deliberately unlike the aim-line tick (high, band-passed, random pitch) and has no highs, so it blends with the real mouse click instead of clashing with it.
+- Every accepted correct click plays one light low "thud" made with Web Audio: a short burst of noise through two low-pass filters in series with a 1.5 ms soft attack. No oscillator, no bright transient and no audio files. It is deliberately unlike the aim-line tick (high, band-passed, random pitch) and has no highs, so it blends with the real mouse click instead of clashing with it. The pitch is fixed by default; `soundClickPitchVariation` (default 0) adds a random +/- spread to the low-pass cutoff on every click, like `soundTickPitchVariation` does for the aim-line tick.
 - A click on a wrong key plays no sound.
 - The click is scheduled just ahead of the corrected audio clock (audioClockNow() plus SOUND_TICK_LEAD_SECONDS, never before currentTime), like the aim-line tick, so a lagging audio clock can never skip its short envelopes and make it silent.
-- Values: `soundClickVolume`, `soundClickPitchHz` (the low-pass cutoff of the thud), `soundClickDecayMs` (at most 50). The master `soundEnabled` also controls it. It reads game state only and never affects scoring or timing.
+- Values: `soundClickVolume`, `soundClickPitchHz` (the low-pass cutoff of the thud), `soundClickPitchVariation`, `soundClickDecayMs` (at most 50). The master `soundEnabled` also controls it. It reads game state only and never affects scoring or timing.
 
 WORD-LEVEL BANKING / PERSISTENT SUCCESSFUL AIM LINES
 -----------------------------------------------------
@@ -517,7 +519,10 @@ PAUSE
 - A right click (while the pointer is locked) pauses the game; a right click again resumes it. The right button never fires at a key and the browser's context menu does not open.
 - A pause is a full freeze: no mouse look, no clicks, and no game time passes. Eating, drains, pulses, key pops and flashes, aim smoothing, word timers and aim-line timers all stand still and continue exactly where they stopped. Sound is suspended and resumes with the game.
 - This works through the game clock: all game time reads `gameNow()` (the real clock minus the time spent paused) and all game timers are `gameSetTimeout` / `gameClearTimeout` (src/03). Without a pause `gameNow()` equals `performance.now()`. The sound scheduler and the loading screen keep the real clock. New game code must use `gameNow()` and `gameSetTimeout`, never `performance.now()` or `window.setTimeout`, for anything that must stop while paused.
-- While paused the screen is dimmed and the word `paused.` is shown in the middle (plain text, nothing else yet). Losing the pointer lock while paused keeps the game paused; the next click only takes the lock again.
+- While paused the screen is dimmed to 80% black and shows the word `paused.` and one setting, mouse sensitivity (below).
+- Pausing releases the pointer lock so the mouse cursor is visible and the setting can be used. A right click anywhere on the pause screen resumes and takes the pointer lock again. Other clicks outside the settings panel do nothing. Losing the pointer lock while paused does not break the aim line.
+- Sensitivity setting (src/27): a dropdown (this game, CS2, Valorant) and a number box, like aiming.pro. Whatever is typed is converted to this game's CONFIG.mouseSensitivity (degrees per mouse movement unit) and applied at once; changing the dropdown only re-shows the current sensitivity in that game's units. CS2 is 0.022 and Valorant is 0.07 degrees per count at sensitivity 1, divided by CONFIG.mouseInputScale (the browser's movement scale, default 0.125 for the user's Windows pointer speed; 1 for default pointer speed). Invalid or non-positive input is ignored; the stored value is clamped to 0.0005-2 (this game's units).
+- The chosen sensitivity is saved in localStorage (key aim_typer.mouseSensitivity) and applied at page load, overriding the CONFIG default. If storage is blocked the setting lasts until reload. Deleting that key returns to the CONFIG value.
 
 LOADING SCREEN
 --------------
