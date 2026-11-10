@@ -7,8 +7,53 @@ Project identity
 - Tech: pure HTML, CSS, and JavaScript only.
 - Keep the project simple and easy to run locally by opening index.html.
 - Do not add frameworks, build tools, external libraries, or unnecessary dependencies unless explicitly requested.
-- Rendering uses WebGL2 only (render-webgl.js). Without WebGL2 the page shows one plain message.
-- Game logic lives in script.js. All drawing goes through the renderer in render-webgl.js.
+- Rendering uses WebGL2 only (the files of render/). Without WebGL2 the page shows one plain message.
+- Game logic lives in the files of src/, loaded by index.html as classic scripts in number order (01 to 26). All drawing goes through the renderer in the files of render/.
+
+FILE LAYOUT
+-----------
+- index.html loads render/01 to render/08 and then src/01 to src/26, all as plain classic scripts.
+- The renderer files (render/) load first, in number order, and only declare functions and constants: they must not call any function at load time. render/08-webgl-renderer.js holds createWebglRenderer() as one function; it calls helper functions from src/ (for example clamp and validHexColor) while it is being created, which is why src/ files 03 to 05 load before src/06.
+- No modules, no bundler: everything stays in one shared global scope (the replay and measure tools rely on it).
+- The load order is the number order. It is the original statement order, except that the pure-function files 03 to 05 (helpers, key pops, score display) come before 06, because the renderer calls those helpers while it is being created.
+- Top-level code that runs at load time may only call functions from its own file or earlier ones. A function the renderer needs while it is created must live in a file before 06-scene-and-renderer.
+- A new file gets its number in the right place and a `<script>` line in index.html. Nothing else needs changing, because the tools find the src/ tags themselves.
+- Topic of each file:
+  - 01 config: CONFIG
+  - 02 words: the word list
+  - 03 helpers layout: small helpers, computeKeyLayout
+  - 04 key pops: easing, key pop, key dimming
+  - 05 score display: font name, score formatting, chain count, updateScoreDisplay
+  - 06 scene and renderer: typed text, camera values, scene, page query, renderer
+  - 07 loading screen: loading screen code and startLoadingScreen()
+  - 08 game state: the shared game state variables
+  - 09 typing: renderWord, nextWord, pressLetter, flashKey
+  - 10 arc groups: aim line arc groups, key edge finding, line drawing
+  - 11 straight line state: straight line lifecycle (reset, arm, begin tracking)
+  - 12 flick gate: raw flick gate and flick debug readout
+  - 13 straight line events: break, land, settle, landed validity
+  - 14 aim sample: sampleRenderedAim
+  - 15 word bank: commit stroke, sequential entry, bank override, drain
+  - 16 bank rows: equation rows
+  - 17 word bank transfers: beats, transfer batches and their loop
+  - 18 key outlines: clicked key outlines
+  - 19 word completion: word completion, straight line use on click, hover state
+  - 20 sound: all sound code
+  - 21 aim lerp: applyView, aim smoothing
+  - 22 config apply: warpKeys, applyConfig
+  - 23 fire: key hit test, fireAtCrosshair
+  - 24 frame loop: frame loop
+  - 25 input: counter-flick, mouse, click, blur, resize listeners
+  - 26 startup: the final start-up calls
+- Topic of each renderer file (render/):
+  - 01 constants: file header comment, the WEBGL_* constants
+  - 02 camera: webglViewProjection, webglScreenPoint, webglHexToRgb
+  - 03 glyphs: glyph metrics, glyph box, letter corners, word glyph layout
+  - 04 room: box grid cell size, room options, room geometry
+  - 05 ribbons: aim line ribbon scratch values and ribbon geometry
+  - 06 shaders: all the shader source strings
+  - 07 unavailable renderer: createUnavailableRenderer (the no-WebGL2 stand-in)
+  - 08 webgl renderer: createWebglRenderer(), whole
 
 Development approach
 --------------------
@@ -445,18 +490,19 @@ BANK ROWS
 - After each worth pulse, the pool waits `bankDrainPauseDuration` seconds (default 0.5) before it drains again. Each worth pulse restarts that pause for its own pool. The worth number and the overall number hold still during the pause. Outline points and batch completion do not start a pause.
 - Outline points are added quietly and instantly to the worth pool when their outline flashes (no pulse).
 - After the last line, the last equation (base and multiplier) stays on screen and worth keeps draining until it reaches zero. Then the row is removed and the overall number pulses once.
-- Each active stack gets its own row and its own pool; newer stacks sit nearest the score and older ones one row higher. Every pool drains at `bankDrainRate` by itself, all into the one overall number.
+- Each active stack gets its own row and its own pool; the oldest row stays where it is, newer rows sit below it, and the newest row is nearest the overall number. Every extra row that exists at the same time pushes the overall number down by one row step (the row height plus bankRowsGap), so the rows never climb behind the keyboard. With one row, or none, nothing is pushed. Every pool drains at `bankDrainRate` by itself, all into the one overall number.
+- When the number of rows changes, the overall number and the rows slide to their new places over bankRowsSlideDuration seconds (default 1; 0 = no slide) along bankRowsSlideEasing (default easeOutExpo; also easeOutCubic, easeInOutCubic, linear). A new row appears at its place at once. A change during a slide continues from the current position.
 - The rows are display only. They never change how points are earned, multiplied, locked, or banked.
 - The equation row is `base × multiplier = worth`. The multiplier pulses only when its value changes (not on first appearance). The worth pulses each time the eating reaches the end of a line. A draining stack keeps its last equation visible until the drain ends.
-- The base and the worth in the equation row are shown as whole numbers (`bankRowsDecimals`, default 0). The underlying values keep full precision. The multiplier keeps two decimals. The overall number is whole.
+- The base and the worth in the equation row are shown as whole numbers (`bankRowsDecimals`, default 0). The underlying values keep full precision. The multiplier keeps two decimals. The overall number is whole. Every number (the overall number, and the base, multiplier and worth) shows a comma after each group of three integer digits (1,000 and 1,000,000); decimals are never grouped.
 - The base in the equation row counts up from 0 to the line's full base points in step with that line's eating (the fraction of the line eaten), and resets to 0 when the next line begins to be eaten. The worth and the multiplier show their full values for the whole line. The last line's full base stays on screen while the stack drains. Display only: it never changes how points are earned, multiplied, locked or banked.
 - The base is drawn right-aligned inside a slot set by `bankRowsBaseSlotChars`. The slot grows only when the base text is wider than it has been for that row, and the row grows from its horizontal center.
-- The worth is drawn right-aligned inside a slot set by `bankRowsWorthSlotChars`, with the same grow-only rule: the slot grows only when the worth text is wider than it has been for that row, and the row grows from its horizontal center.
-- The multiplier is centered in a slot set by `bankRowsMultSlotChars`. The four gaps between the pieces of the equation use `bankRowsPieceGap`. The whole equation is centered on the score and does not move while its numbers change, except when a slot grows, in which case it grows from its center.
+- The worth is drawn left-aligned, starting right after the = and its gap, so new digits appear to its right and nothing to its left moves. Only the width set by `bankRowsWorthSlotChars` is reserved for the worth when the equation is centered.
+- The multiplier is centered in a slot set by `bankRowsMultSlotChars`. The four gaps between the pieces of the equation use `bankRowsPieceGap`. The whole equation is centered on the score and does not move while its numbers change, except when the base or multiplier slot grows, in which case it grows from its center. A growing worth never moves the rest of the equation.
 - Row pulses use `bankRowPulseScale`, `bankRowPulseInDuration` and `bankRowPulseOutDuration`, and restart rather than stack. They touch only the multiplier or worth span, never the container, or the overall number.
 - The worth pulse also glows: its color goes to `bankRowPulseFlashColor` (default #ffffff, white) at the peak and fades back to the row color over `bankRowPulseFlashFadeDuration` (default 0.5 s), starting at the peak. The multiplier pulse does not glow.
-- The worth pulse also switches font and tilts. For `bankRowPulseStyleDuration` (default 0.5 s) after each worth pulse, the worth is drawn in `bankRowPulseStyleFontFamily` (default Bowlby One) and turned by a random angle whose size is between `bankRowPulseStyleTiltMinDegrees` (default 6°) and `bankRowPulseStyleTiltDegrees` (default 15°), in a direction that flips from the previous worth pulse with probability `bankRowPulseStyleTiltFlipChance` (default 0.7), chosen for each pulse. Both snap back when the window ends. The worth stays centered on its slot, and the row does not move. The base and the multiplier are not affected.
-- `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsOffsetY`, `bankRowsDecimals`, `bankDrainRate`, `bankRowPulseScale`, `bankRowPulseInDuration`, `bankRowPulseOutDuration`, `bankRowPulseFlashColor`, `bankRowPulseFlashFadeDuration`, `bankRowPulseStyleFontFamily`, `bankRowPulseStyleDuration`, `bankRowPulseStyleTiltDegrees`, `bankRowPulseStyleTiltMinDegrees` and `bankRowPulseStyleTiltFlipChance` are CONFIG values.
+- The worth pulse also switches font and tilts. For `bankRowPulseStyleDuration` (default 0.5 s) after each worth pulse, the worth is drawn in `bankRowPulseStyleFontFamily` (default Bowlby One) and turned by a random angle whose size is between `bankRowPulseStyleTiltMinDegrees` (default 6°) and `bankRowPulseStyleTiltDegrees` (default 15°), in a direction that flips from the previous worth pulse with probability `bankRowPulseStyleTiltFlipChance` (default 0.7), chosen for each pulse. Both snap back when the window ends. The worth stays centered on the worth's own place, and the row does not move. The base and the multiplier are not affected.
+- `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsOffsetY`, `bankRowsSlideDuration`, `bankRowsSlideEasing`, `bankRowsDecimals`, `bankDrainRate`, `bankRowPulseScale`, `bankRowPulseInDuration`, `bankRowPulseOutDuration`, `bankRowPulseFlashColor`, `bankRowPulseFlashFadeDuration`, `bankRowPulseStyleFontFamily`, `bankRowPulseStyleDuration`, `bankRowPulseStyleTiltDegrees`, `bankRowPulseStyleTiltMinDegrees` and `bankRowPulseStyleTiltFlipChance` are CONFIG values.
 
 LOADING SCREEN
 --------------
@@ -467,7 +513,7 @@ LOADING SCREEN
 
 WEBGL RENDERER
 --------------
-- WebGL2 is the only renderer (render-webgl.js). Without WebGL2 the page shows one plain message, and no game input is accepted.
+- WebGL2 is the only renderer (the files of render/). Without WebGL2 the page shows one plain message, and no game input is accepted.
 - The WebGL canvas (#glCanvas) is the whole game view. It draws the keys as flat colored faces, and a round 5 CSS px crosshair dot that inverts what is behind it.
 - Key colors come from CONFIG through validHexColor. Priority: flash, then hover, then target, then following, then inactive.
 - The letters on the keys are drawn at 18 px, or 14 px at 720 px wide and below. Each letter sits centered on its key face, 0.5 px out along the normal. WEBGL_LETTER_NUDGE_Y_PX is 0, because the letter centers matched the former CSS letters within 0.56 px when they were compared (plan 034 step 5).
@@ -478,7 +524,7 @@ WEBGL RENDERER
 - The score number, its beat, the bank rows, their pulses and the origin dot are drawn in WebGL, after the keys, letters and lines. Depth is tested and not written, so keys in front cover them.
 - The score number is bold, in scoreColor at scoreBrightness, centered at scoreOffsetX; its center y is worldHeight / 2 + scoreOffsetY + scoreFontSize / 2. scoreEnabled false hides the number, the rows and the dot.
 - The beat scales the number about its origin (scoreBankBeatOriginX/Y), moves it in z by scoreBankBeatDepth, and blends its color from scoreColor at scoreBrightness to scoreBankFlashColor at scoreBankFlashBrightness, by a glow weight. The glow rises with ease-out over scoreBankBeatInDuration and then fades back over scoreBankFlashFadeDuration. The scale and depth legs use ease-out over scoreBankBeatInDuration and ease over scoreBankBeatOutDuration. A new beat restarts from rest. The rows are not affected by the beat.
-- Bank rows: each stack has one row, the equation (base × mult = worth). The newest row is nearest the score, with bankRowsGap between rows. Each row is centered on scoreOffsetX. Row color is scoreColor at scoreBrightness, with bankRowsOpacity.
+- Bank rows: each stack has one row, the equation (base × mult = worth). The oldest row is topmost and the newest is nearest the overall number, with bankRowsGap between rows; the overall number sits one row step lower for every row beyond the first (see BANK ROWS). Each row is centered on scoreOffsetX. Row color is scoreColor at scoreBrightness, with bankRowsOpacity.
 - Row pulses scale one part about its own center (bankRowPulseScale, ease-out then ease), without moving its neighbors. A new pulse restarts it. The worth's pulse also blends its color to bankRowPulseFlashColor at the peak and fades back over bankRowPulseFlashFadeDuration; the multiplier's pulse does not.
 - The score's glyphs come from the atlas for scoreFontFamily at weight 700. They are written into one buffer, rebuilt only when the text changes or a beat or pulse runs. There are no texture uploads per frame.
 - A beat or pulse keeps the frames coming until it ends; after that the still screen draws nothing.

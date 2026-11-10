@@ -1,0 +1,44 @@
+TESTING IN THE BUILT-IN BROWSER (the only allowed way)
+
+Rules (also in CLAUDE.md):
+- Test only in the built-in (internal) browser pane of the Claude app: the mcp__Claude_Browser__* tools.
+- Never start Firefox, Chrome, Edge or any other external browser, and never stop, kill or close any browser
+  process or window. tools/measure/run.ps1 launches Firefox: do not use it.
+- A browser-less web server is fine. Stop it when done and confirm nothing listens on 8765, 8766 or 8767.
+- Only close built-in browser tabs you opened yourself.
+
+Procedure (verified on 2026-11-10 with the default golden: every field matched except "ua"):
+
+1. Start the server, with no browser and no visible window. It listens on http://127.0.0.1:8766/ and saves the
+   page's posted result to the file you give it (use your scratchpad or the OS temp folder, never the project):
+     python tools/measure/ffserver.py <project root> <harness.js> <result.json> [<pre.js>]
+   Replay: harness tools/replay/replay.js, pre tools/replay/pre.js.
+   Other tools: their own harness file; pre tools/replay/pre.js when the tool needs the fake clock.
+   Delete an old result.json first, so you never read a stale one.
+2. Open the built-in browser tab. The pane may be hidden, and then the page sees a 0x0 window and the game
+   cannot lay out its keys. So call resize_window with width 1280 and height 843 on the tab BEFORE navigating.
+3. navigate to http://127.0.0.1:8766/?<query>  (for the replay: clicks=300&seed=4242 plus the cfg below).
+4. Wait until the result file contains "done":true (poll the file; a 300-click replay takes about a minute).
+5. Read results from the result file. For console checks use read_console_messages on the tab.
+6. Clean up: resize_window with preset "desktop", stop the python server you started (only that process),
+   and confirm nothing listens on 8765, 8766 or 8767. Leave the user's browsers alone.
+
+Golden replays (clicks=300&seed=4242, add &cfg=<json> where shown):
+  default                      tools/replay/golden-default.json                        (no cfg)
+  aimLerpEnabled-false         tools/replay/golden-aimLerpEnabled-false.json           cfg={"aimLerpEnabled":false}
+  perfectStacking-false        tools/replay/golden-perfectStacking-false.json          cfg={"perfectWordStackingEnabled":false}
+  straightFlickRequired-false  tools/replay/golden-straightFlickRequired-false.json    cfg={"straightLineFlickRequired":false}
+  wordBankingEnabled-false     tools/replay/golden-wordBankingEnabled-false.json       cfg={"wordBankingEnabled":false}
+(URL-encode the cfg value.)
+
+Comparing with a golden: the built-in browser is not Firefox, so its result file differs from the golden file in
+the "ua" field (the user-agent text). All other fields must be identical: compare them with
+  node tools/replay/compare_golden.js <result.json> <golden file>
+It prints same or DIFF for every field and exits non-zero on any difference except "ua". Do not compare raw
+bytes or SHA-256 of whole files, and never record or re-record a golden from the built-in browser without the
+user's say-so (the goldens were recorded in Firefox 159).
+
+Limits to report, not hide:
+- The built-in browser is a different engine from the user's Firefox. Frame timing, drawing and performance can
+  differ. Logic that runs on the fake clock (the replay) matched exactly.
+- The tools never test loading from file://.

@@ -1,10 +1,11 @@
-import http.server, os, sys
+import http.server, os, re, sys
 
 ROOT = sys.argv[1]
 HARNESS = sys.argv[2]
 RESULT = sys.argv[3]
-# Optional fourth argument: a script injected before script.js (the replay's fake clock).
+# Optional fourth argument: a script injected before the first src/ script tag in index.html (the replay's fake clock).
 PRE = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else None
+SRC_TAG = re.compile(r'<script src="src/[^"]*"></script>')
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".txt": "text/plain"}
 
 
@@ -24,13 +25,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path in ("/", "/index.html"):
             html = open(os.path.join(ROOT, "index.html"), encoding="utf-8").read()
-            game_tag = '<script src="script.js"></script>'
+            tags = SRC_TAG.findall(html)
             if PRE:
-                html = html.replace(game_tag, '<script src="/__pre.js"></script>' + game_tag)
-            html = html.replace(
-                game_tag,
-                '<script src="script.js"></script><script src="/__harness.js"></script>',
-            )
+                html = html.replace(tags[0], '<script src="/__pre.js"></script>' + tags[0], 1)
+            html = html.replace(tags[-1], tags[-1] + '<script src="/__harness.js"></script>', 1)
             return self.send_bytes(html.encode("utf-8"), "text/html")
         if path == "/__harness.js":
             return self.send_bytes(open(HARNESS, "rb").read(), "text/javascript")

@@ -69,7 +69,7 @@
 
   const maybeLogScore = () => {
     while (clock.now() >= nextScoreAt) {
-      scoreLog.push({ t: r6(nextScoreAt), text: formatScore(scoreDisplayOverride ?? bankedScore) });
+      scoreLog.push({ t: r6(nextScoreAt), text: formatScore(scoreDisplayOverride ?? bankedScore).replace(/,/g, "") });
       nextScoreAt += 100;
     }
   };

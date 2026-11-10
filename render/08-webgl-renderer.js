@@ -1,664 +1,3 @@
-// ------------------------------------------------------------
-// WebGL renderer (plan 034, step 5). Loaded before script.js. It is the only renderer.
-// The game reaches it only through createWebglRenderer(), which returns null when WebGL2 is missing.
-// Part A: flat key faces, the crosshair dot, and the accessibility elements.
-// Part B: letters (a glyph atlas), the word, and the room (box and sphere).
-// Lines, outlines, the score and bank rows come in later parts; those methods do nothing yet.
-// The geometry builders below are plain functions, so tests can run them on their own.
-// ------------------------------------------------------------
-
-// Vertical nudge of the letters, in CSS px. Zero: the glyph box is centered on the key the way the
-// CSS grid centers the letter. Change it only after comparing with the CSS letter.
-const WEBGL_LETTER_NUDGE_Y_PX = 0;
-
-// Glyphs in the atlas, in cell order (8 per row).
-const WEBGL_GLYPHS = "abcdefghijklmnopqrstuvwxyz0123456789.×= ";
-const WEBGL_ATLAS_SIZE_PX = 64;   // glyphs are drawn at this size; the true CSS size is applied when they are placed
-const WEBGL_ATLAS_PAD_PX = 4;
-const WEBGL_ATLAS_COLUMNS = 8;
-const WEBGL_CROSS_DIAMETER_CSS_PX = 5;
-const WEBGL_RING_SEGMENTS = 256;
-
-// ------------------------------------------------------------
-// Camera. The camera sits at (0, 0, perspective) and only rotates: Rx(-pitch) * Ry(yaw), the same as
-// the CSS world transform. webglViewProjection writes into `out` (16 floats) so a draw allocates nothing.
-// ------------------------------------------------------------
-function webglViewProjection(yawDegrees, pitchDegrees, width, height, perspective, out) {
-  const P = Number(perspective) || 600;
-  const y = yawDegrees * Math.PI / 180;
-  const p = -pitchDegrees * Math.PI / 180;
-  const cy = Math.cos(y), sy = Math.sin(y), cp = Math.cos(p), sp = Math.sin(p);
-  // Rows of the rotation Rx(-pitch) * Ry(yaw).
-  const r00 = cy, r01 = 0, r02 = sy;
-  const r10 = sp * sy, r11 = cp, r12 = -sp * cy;
-  const r20 = -cp * sy, r21 = sp, r22 = cp * cy;
-
-  const near = 5, far = 6000;
-  const fx = P / (width / 2), fy = -P / (height / 2); // y is down in world, up in clip
-  const a = -(far + near) / (far - near), b = -2 * far * near / (far - near);
-  const m = out || new Float32Array(16);
-  m[0] = fx * r00; m[1] = fy * r10; m[2] = a * r20; m[3] = -r20;
-  m[4] = fx * r01; m[5] = fy * r11; m[6] = a * r21; m[7] = -r21;
-  m[8] = fx * r02; m[9] = fy * r12; m[10] = a * r22; m[11] = -r22;
-  m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 0;
-  // Move the pivot (0, 0, P) to the origin before rotating.
-  for (let i = 0; i < 3; i += 1) m[12 + i] = -P * m[8 + i];
-  m[14] += b;
-  m[15] = -P * m[11];
-  return m;
-}
-
-// Screen position in CSS pixels (y down) of a world point, using a matrix from webglViewProjection.
-function webglScreenPoint(m, x, y, z, width, height) {
-  const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
-  const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
-  const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
-  const ndcX = cx / cw;
-  const ndcY = cy / cw;
-  return [(ndcX + 1) / 2 * width, (1 - ndcY) / 2 * height];
-}
-
-function webglHexToRgb(hex) {
-  return [
-    parseInt(hex.slice(1, 3), 16) / 255,
-    parseInt(hex.slice(3, 5), 16) / 255,
-    parseInt(hex.slice(5, 7), 16) / 255
-  ];
-}
-
-// ------------------------------------------------------------
-// Glyph atlas metrics. Measured at WEBGL_ATLAS_SIZE_PX, with the same font stack as the CSS.
-// ------------------------------------------------------------
-function webglGlyphMetrics(family, weight) {
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d");
-  ctx.font = `${weight} ${WEBGL_ATLAS_SIZE_PX}px ${cssFontFamily(family)}`;
-  ctx.textBaseline = "alphabetic";
-  const adv = new Float64Array(WEBGL_GLYPHS.length);
-  let ascent = 0;
-  let descent = 0;
-  for (let i = 0; i < WEBGL_GLYPHS.length; i += 1) {
-    const m = ctx.measureText(WEBGL_GLYPHS[i]);
-    adv[i] = m.width;
-    ascent = Math.max(ascent, m.fontBoundingBoxAscent ?? m.actualBoundingBoxAscent ?? 0);
-    descent = Math.max(descent, m.fontBoundingBoxDescent ?? m.actualBoundingBoxDescent ?? 0);
-  }
-  return { family, weight, adv, ascent, descent };
-}
-
-function webglGlyphIndex(char) {
-  const i = WEBGL_GLYPHS.indexOf(char);
-  return i >= 0 ? i : WEBGL_GLYPHS.length - 1; // unknown characters draw as a space
-}
-
-// The glyph's box in CSS px at `sizePx`, centered on (0, 0) in its own plane.
-function webglGlyphBox(metrics, char, sizePx) {
-  const s = sizePx / WEBGL_ATLAS_SIZE_PX;
-  const i = webglGlyphIndex(char);
-  return {
-    halfWidth: metrics.adv[i] * s / 2,
-    halfHeight: (metrics.ascent + metrics.descent) * s / 2
-  };
-}
-
-// ------------------------------------------------------------
-// Letters. A letter lies on its key face, 0.5 px out along the face normal (so it never shares
-// a plane with the face). It is centered on the face, the way the CSS grid centers the letter.
-// hitModel is the key's geometry from computeKeyLayout / keyGeometryByLetter.
-// Returns the four corners in world space, top-left, top-right, bottom-right, bottom-left.
-// ------------------------------------------------------------
-function webglLetterCorners(hitModel, char, sizePx, metrics) {
-  const m = hitModel;
-  const box = webglGlyphBox(metrics, char, sizePx);
-  const nudge = WEBGL_LETTER_NUDGE_Y_PX;
-  const c = [m.cx + m.nx * 0.5, m.cy + m.ny * 0.5 + nudge * m.vy, m.cz + m.nz * 0.5 + nudge * m.vz];
-  const hu = [m.ux * box.halfWidth, m.uy * box.halfWidth, m.uz * box.halfWidth];
-  const hv = [m.vx * box.halfHeight, m.vy * box.halfHeight, m.vz * box.halfHeight];
-  const corner = (sx, sy) => [c[0] + sx * hu[0] + sy * hv[0], c[1] + sx * hu[1] + sy * hv[1], c[2] + sx * hu[2] + sy * hv[2]];
-  return [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
-}
-
-// The CSS line box of the word is line-height 1, so the glyph box is centered on the word's box.
-// Returns one entry per character, in screen order, with the centre (x, y) and the half sizes.
-// The trailing letter spacing (0.08 em) is part of the line, so the line is centered including it.
-const WEBGL_WORD_LETTER_SPACING_EM = 0.08;
-function webglWordGlyphs(typed, remaining, wordHeightPx, worldHeight, metrics) {
-  const word = `${typed}${remaining}`;
-  const s = wordHeightPx / WEBGL_ATLAS_SIZE_PX;
-  const spacing = WEBGL_WORD_LETTER_SPACING_EM * wordHeightPx;
-  let total = 0;
-  for (const ch of word) total += metrics.adv[webglGlyphIndex(ch)] * s + spacing;
-  const centreY = -worldHeight / 2 + wordHeightPx / 2;
-  let x = -total / 2;
-  const glyphs = [];
-  let index = 0;
-  for (const ch of word) {
-    const advance = metrics.adv[webglGlyphIndex(ch)] * s;
-    glyphs.push({
-      char: ch,
-      typed: index < typed.length,
-      centreX: x + advance / 2,
-      centreY,
-      halfWidth: advance / 2,
-      halfHeight: (metrics.ascent + metrics.descent) * s / 2
-    });
-    x += advance + spacing;
-    index += 1;
-  }
-  return { glyphs, totalWidth: total };
-}
-
-// ------------------------------------------------------------
-// Box grid cell size (moved unchanged from the former CSS renderer).
-function greatestCommonDivisor(a, b) {
-  let left = Math.max(1, Math.round(Math.abs(a)));
-  let right = Math.max(1, Math.round(Math.abs(b)));
-
-  while (right !== 0) {
-    const remainder = left % right;
-    left = right;
-    right = remainder;
-  }
-
-  return left;
-}
-
-function chooseBoxGridCellSize(width, height, depth, preferredSize) {
-  // One shared cell size is used across all six faces. By choosing a divisor
-  // common to width, height, and depth, every surface ends on a complete
-  // square cell and shared wall divisions stay aligned at the cube edges.
-  const common = greatestCommonDivisor(greatestCommonDivisor(width, height), depth);
-  const preferred = positiveNumber(preferredSize, 160, 1);
-  let best = 1;
-  let bestDistance = Math.abs(preferred - 1);
-
-  for (let divisor = 1; divisor * divisor <= common; divisor += 1) {
-    if (common % divisor !== 0) continue;
-
-    const paired = common / divisor;
-    for (const candidate of [divisor, paired]) {
-      const distance = Math.abs(candidate - preferred);
-      if (distance < bestDistance || (distance === bestDistance && candidate > best)) {
-        best = candidate;
-        bestDistance = distance;
-      }
-    }
-  }
-
-  return best;
-}
-
-// ------------------------------------------------------------
-// Room (plan 034, section 10 task 7). Built from the same CONFIG values and the same rules as the CSS
-// enclosure: interior grid lines only, the twelve box edges drawn once, and the sphere's flat rings.
-// Each vertex is x, y, z, r, g, b, a. Lines are quads in their plane; rings are triangle bands.
-// ------------------------------------------------------------
-function webglRoomOptions() {
-  const cx = Number(CONFIG.environmentCenterX) || 0;
-  const cy = Number(CONFIG.environmentCenterY) || 0;
-  const cz = Number(CONFIG.environmentCenterZ) || 0;
-  return {
-    thickness: Math.max(0.25, Number(CONFIG.environmentLineThickness) || 1),
-    opacity: clamp(CONFIG.environmentOpacity, 0, 1),
-    majorOpacity: clamp(CONFIG.environmentMajorOpacity, 0, 1),
-    cx, cy, cz
-  };
-}
-
-// Quad of a line from a to b, `thickness` wide along the unit axis `side`.
-function webglPushLine(out, a, b, side, half, opacity) {
-  const sx = side[0] * half, sy = side[1] * half, sz = side[2] * half;
-  const p = [
-    [a[0] + sx, a[1] + sy, a[2] + sz], [b[0] + sx, b[1] + sy, b[2] + sz],
-    [b[0] - sx, b[1] - sy, b[2] - sz], [a[0] - sx, a[1] - sy, a[2] - sz]
-  ];
-  const order = [0, 1, 2, 0, 2, 3];
-  for (const k of order) {
-    out.push(p[k][0], p[k][1], p[k][2], 1, 1, 1, opacity);
-  }
-}
-
-// The twelve physical box edges, each a bar of `thickness` (as the CSS .environment-box-edge).
-function webglBoxEdges(width, height, depth, o) {
-  const hw = width / 2, hh = height / 2, hd = depth / 2;
-  const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1];
-  const edges = [];
-  // X-direction edges (length width, thickness along Y).
-  for (const y of [-hh, hh]) for (const z of [-hd, hd]) edges.push({ a: [-hw, y, z], b: [hw, y, z], side: Y });
-  // Y-direction edges (length height, thickness along X).
-  for (const x of [-hw, hw]) for (const z of [-hd, hd]) edges.push({ a: [x, -hh, z], b: [x, hh, z], side: X });
-  // Z-direction edges (length depth, thickness along Y).
-  for (const x of [-hw, hw]) for (const y of [-hh, hh]) edges.push({ a: [x, y, -hd], b: [x, y, hd], side: Y });
-  return edges.map((e) => ({
-    a: [e.a[0] + o.cx, e.a[1] + o.cy, e.a[2] + o.cz],
-    b: [e.b[0] + o.cx, e.b[1] + o.cy, e.b[2] + o.cz],
-    side: e.side
-  }));
-}
-
-function webglBuildRoom() {
-  const o = webglRoomOptions();
-  const out = [];
-  if (!CONFIG.environmentEnabled) return new Float32Array(0);
-
-  const shape = String(CONFIG.environmentShape || "box").toLowerCase();
-  if (shape === "sphere") {
-    const radius = positiveNumber(CONFIG.environmentSphereRadius, 1400, 100);
-    const longitudeCount = boundedInteger(CONFIG.environmentSphereLongitudes, 12, 3, 32);
-    const latitudeCount = boundedInteger(CONFIG.environmentSphereLatitudes, 7, 1, 24);
-    const ring = (cx0, cy0, cz0, ringRadius, transformPoint, major) => {
-      const inner = Math.max(0, ringRadius - o.thickness);
-      const alpha = major ? o.majorOpacity : o.opacity;
-      for (let k = 0; k < WEBGL_RING_SEGMENTS; k += 1) {
-        const p0 = 2 * Math.PI * k / WEBGL_RING_SEGMENTS;
-        const p1 = 2 * Math.PI * (k + 1) / WEBGL_RING_SEGMENTS;
-        const outer0 = transformPoint(Math.cos(p0) * ringRadius, Math.sin(p0) * ringRadius);
-        const outer1 = transformPoint(Math.cos(p1) * ringRadius, Math.sin(p1) * ringRadius);
-        const inner0 = transformPoint(Math.cos(p0) * inner, Math.sin(p0) * inner);
-        const inner1 = transformPoint(Math.cos(p1) * inner, Math.sin(p1) * inner);
-        for (const q of [outer0, outer1, inner0, outer1, inner1, inner0]) {
-          out.push(q[0] + cx0, q[1] + cy0, q[2] + cz0, 1, 1, 1, alpha);
-        }
-      }
-    };
-    // Longitude rings: a circle in the XY plane, rotated about Y (rotateY(angle)).
-    for (let index = 0; index < longitudeCount; index += 1) {
-      const angle = index * (180 / longitudeCount);
-      const normalized = ((angle % 90) + 90) % 90;
-      const isMajor = Math.abs(normalized) < 0.001;
-      const t = angle * Math.PI / 180;
-      const c = Math.cos(t), s = Math.sin(t);
-      ring(o.cx, o.cy, o.cz, radius, (x, y) => [x * c, y, -x * s], isMajor);
-    }
-    // Latitude rings: a circle in the XZ plane at height y (rotateX(90deg), then translateY).
-    for (let index = 0; index < latitudeCount; index += 1) {
-      const latitudeDegrees = -90 + (index + 1) * (180 / (latitudeCount + 1));
-      const latitudeRadians = latitudeDegrees * Math.PI / 180;
-      const y = Math.sin(latitudeRadians) * radius;
-      const ringRadius = Math.max(1, Math.cos(latitudeRadians) * radius);
-      const isMajor = Math.abs(latitudeDegrees) < 0.001;
-      ring(o.cx, o.cy + y, o.cz, ringRadius, (x, z) => [x, 0, z], isMajor);
-    }
-    return new Float32Array(out);
-  }
-
-  // Box.
-  const width = Math.round(positiveNumber(CONFIG.environmentBoxWidth, 2400, 200));
-  const height = Math.round(positiveNumber(CONFIG.environmentBoxHeight, 1600, 200));
-  const depth = Math.round(positiveNumber(CONFIG.environmentBoxDepth, 2400, 200));
-  const cell = chooseBoxGridCellSize(width, height, depth, CONFIG.environmentBoxGridSize);
-  const hw = width / 2, hh = height / 2, hd = depth / 2;
-  const X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1];
-  const at = (x, y, z) => [x + o.cx, y + o.cy, z + o.cz];
-  const cols = (len) => Math.max(1, Math.round(len / cell));
-
-  // Interior divisions of the back and front walls (planes z = -hd and z = +hd).
-  for (const z of [-hd, hd]) {
-    for (let c = 1; c < cols(width); c += 1) {
-      const x = -hw + c * cell;
-      webglPushLine(out, at(x, -hh, z), at(x, hh, z), X, o.thickness / 2, o.opacity);
-    }
-    for (let r = 1; r < cols(height); r += 1) {
-      const y = -hh + r * cell;
-      webglPushLine(out, at(-hw, y, z), at(hw, y, z), Y, o.thickness / 2, o.opacity);
-    }
-  }
-  // Left and right walls (planes x = -hw and x = +hw).
-  for (const x of [-hw, hw]) {
-    for (let c = 1; c < cols(depth); c += 1) {
-      const z = -hd + c * cell;
-      webglPushLine(out, at(x, -hh, z), at(x, hh, z), Z, o.thickness / 2, o.opacity);
-    }
-    for (let r = 1; r < cols(height); r += 1) {
-      const y = -hh + r * cell;
-      webglPushLine(out, at(x, y, -hd), at(x, y, hd), Y, o.thickness / 2, o.opacity);
-    }
-  }
-  // Top and bottom (planes y = -hh and y = +hh).
-  for (const y of [-hh, hh]) {
-    for (let c = 1; c < cols(width); c += 1) {
-      const x = -hw + c * cell;
-      webglPushLine(out, at(x, y, -hd), at(x, y, hd), X, o.thickness / 2, o.opacity);
-    }
-    for (let r = 1; r < cols(depth); r += 1) {
-      const z = -hd + r * cell;
-      webglPushLine(out, at(-hw, y, z), at(hw, y, z), Z, o.thickness / 2, o.opacity);
-    }
-  }
-  // The twelve box edges, each once.
-  for (const e of webglBoxEdges(width, height, depth, o)) {
-    webglPushLine(out, e.a, e.b, e.side, o.thickness / 2, o.opacity);
-  }
-  return new Float32Array(out);
-}
-
-// ------------------------------------------------------------
-// Shaders.
-// ------------------------------------------------------------
-// ------------------------------------------------------------
-// Aim lines (plan 034 step 6): points on the fixed shell
-// (aimWorldPointForOrientation) and the sideways direction of lineFacingBasis. These are scalar
-// copies, so a line is built without allocating objects. tools/measure/line_check.js checks them
-// against the game's own functions.
-// ------------------------------------------------------------
-const webglRibbonA = new Float64Array(3);
-const webglRibbonB = new Float64Array(3);
-const webglRibbonHeadA = new Float64Array(3);
-const webglRibbonHeadB = new Float64Array(3);
-const webglRibbonSide = new Float64Array(3);
-const webglRibbonCount = { segments: 0, quads: 0 };
-
-// The same values as aimWorldPointForOrientation(yaw, pitch), written to out[0..2].
-function webglAimPoint(yawDegrees, pitchDegrees, out) {
-  const radius = Math.max(1, Number(CONFIG.straightLineWorldDistance) || 500);
-  const yaw = yawDegrees * Math.PI / 180;
-  const pitch = pitchDegrees * Math.PI / 180;
-  const cosPitch = Math.cos(pitch);
-  out[0] = radius * cosPitch * Math.sin(yaw);
-  out[1] = radius * Math.sin(pitch);
-  out[2] = Number(CONFIG.perspective) - radius * cosPitch * Math.cos(yaw);
-}
-
-// The sideways axis (lineFacingBasis's yAxis) of the segment a to b, written to out[0..2].
-// Returns false when the segment has no length (lineFacingBasis returns null there).
-function webglFacingSide(a, b, out) {
-  const sx = b[0] - a[0], sy = b[1] - a[1], sz = b[2] - a[2];
-  const length = Math.hypot(sx, sy, sz);
-  if (length <= 1e-6) return false;
-  const xx = sx / length, xy = sy / length, xz = sz / length;
-
-  let cx = -(a[0] + b[0]) / 2;
-  let cy = -(a[1] + b[1]) / 2;
-  let cz = Number(CONFIG.perspective) - (a[2] + b[2]) / 2;
-  const cl = Math.hypot(cx, cy, cz);
-  if (cl <= 1e-8) { cx = 0; cy = 0; cz = 1; } else { cx /= cl; cy /= cl; cz /= cl; }
-
-  // zAxis: toward the camera, made perpendicular to the segment.
-  const parallel = cx * xx + cy * xy + cz * xz;
-  let zx = cx - xx * parallel, zy = cy - xy * parallel, zz = cz - xz * parallel;
-  if (Math.hypot(zx, zy, zz) <= 1e-6) {
-    // The segment points straight at the camera: use a fallback up axis (as lineFacingBasis does).
-    const ux = 0;
-    const uy = Math.abs(xy) < 0.9 ? 1 : 0;
-    const uz = Math.abs(xy) < 0.9 ? 0 : 1;
-    zx = xy * uz - xz * uy;
-    zy = xz * ux - xx * uz;
-    zz = xx * uy - xy * ux;
-  }
-  const zl = Math.hypot(zx, zy, zz);
-  if (zl <= 1e-8) { zx = 0; zy = 0; zz = 1; } else { zx /= zl; zy /= zl; zz /= zl; }
-
-  // yAxis = zAxis x xAxis.
-  const yx = zy * xz - zz * xy;
-  const yy = zz * xx - zx * xz;
-  const yz = zx * xy - zy * xx;
-  const yl = Math.hypot(yx, yy, yz);
-  if (yl <= 1e-8) { out[0] = 0; out[1] = 1; out[2] = 0; } else { out[0] = yx / yl; out[1] = yy / yl; out[2] = yz / yl; }
-  return true;
-}
-
-// One straight piece of ribbon: a quad of two triangles (six vertices, x y z each), at out[offset].
-// Its sides are `half` either side of the segment, along the sideways axis.
-function webglRibbonQuad(out, offset, a, b, half) {
-  if (!webglFacingSide(a, b, webglRibbonSide)) {
-    for (let v = 0; v < 6; v += 1) {
-      out[offset + v * 3] = a[0];
-      out[offset + v * 3 + 1] = a[1];
-      out[offset + v * 3 + 2] = a[2];
-    }
-    return;
-  }
-  const sx = webglRibbonSide[0] * half, sy = webglRibbonSide[1] * half, sz = webglRibbonSide[2] * half;
-  // Corners: a-, b-, b+ and a-, b+, a+.
-  out[offset] = a[0] - sx; out[offset + 1] = a[1] - sy; out[offset + 2] = a[2] - sz;
-  out[offset + 3] = b[0] - sx; out[offset + 4] = b[1] - sy; out[offset + 5] = b[2] - sz;
-  out[offset + 6] = b[0] + sx; out[offset + 7] = b[1] + sy; out[offset + 8] = b[2] + sz;
-  out[offset + 9] = a[0] - sx; out[offset + 10] = a[1] - sy; out[offset + 11] = a[2] - sz;
-  out[offset + 12] = b[0] + sx; out[offset + 13] = b[1] + sy; out[offset + 14] = b[2] + sz;
-  out[offset + 15] = a[0] + sx; out[offset + 16] = a[1] + sy; out[offset + 17] = a[2] + sz;
-}
-
-// The ribbon of one range of a line (the rules of drawLineRange in script.js). Writes one quad per
-// segment, then the head quad when showHead, into out (18 values per quad). The counts go to
-// webglRibbonCount. A speck (or a range too small to draw) writes nothing, as in the CSS.
-function webglLineRibbon(group, fromT, toT, showHead, segCount, out) {
-  const fullDeltaYaw = group.endYaw - group.startYaw;
-  const fullDeltaPitch = group.endPitch - group.startPitch;
-  const safeFrom = clamp(Number(fromT) || 0, 0, 1);
-  const safeTo = clamp(Number(toT) || 0, safeFrom, 1);
-  const rangeFraction = safeTo - safeFrom;
-  const rangeAngularSpan = Math.hypot(fullDeltaYaw, fullDeltaPitch) * rangeFraction;
-  if (rangeFraction <= 1e-6 || rangeAngularSpan <= 1e-4) {
-    webglRibbonCount.segments = 0;
-    webglRibbonCount.quads = 0;
-    return;
-  }
-
-  const visibleStartYaw = group.startYaw + fullDeltaYaw * safeFrom;
-  const visibleStartPitch = group.startPitch + fullDeltaPitch * safeFrom;
-  const visibleEndYaw = group.startYaw + fullDeltaYaw * safeTo;
-  const visibleEndPitch = group.startPitch + fullDeltaPitch * safeTo;
-  const deltaYaw = visibleEndYaw - visibleStartYaw;
-  const deltaPitch = visibleEndPitch - visibleStartPitch;
-  const degreesPerSegment = Math.max(0.25, Number(CONFIG.straightLineArcDegreesPerSegment) || 3);
-  const segments = clamp(Math.ceil(rangeAngularSpan / degreesPerSegment), 1, segCount);
-  const half = Math.max(0.25, Number(CONFIG.straightLineThickness) || 1) / 2;
-
-  const a = webglRibbonA, b = webglRibbonB;
-  webglAimPoint(visibleStartYaw, visibleStartPitch, a);
-  for (let k = 0; k < segments; k += 1) {
-    const localT = (k + 1) / segments;
-    webglAimPoint(visibleStartYaw + deltaYaw * localT, visibleStartPitch + deltaPitch * localT, b);
-    webglRibbonQuad(out, k * 18, a, b, half);
-    a[0] = b[0];
-    a[1] = b[1];
-    a[2] = b[2];
-  }
-  webglRibbonCount.segments = segments;
-  webglRibbonCount.quads = segments;
-
-  if (showHead) {
-    // The bright leading point: consumptionHeadLength degrees from the visible start.
-    const headDegrees = Math.max(0.01, Number(CONFIG.consumptionHeadLength) || 1.5);
-    const headT = Math.min(1, headDegrees / rangeAngularSpan);
-    webglAimPoint(visibleStartYaw, visibleStartPitch, webglRibbonHeadA);
-    webglAimPoint(visibleStartYaw + deltaYaw * headT, visibleStartPitch + deltaPitch * headT, webglRibbonHeadB);
-    webglRibbonQuad(out, segments * 18, webglRibbonHeadA, webglRibbonHeadB, half);
-    webglRibbonCount.quads = segments + 1;
-  }
-}
-
-const WEBGL_KEY_VS = `#version 300 es
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in float aKey;
-uniform mat4 uViewProj;
-uniform vec3 uKeyOffset[26];
-uniform vec3 uKeyColor[26];
-out vec3 vColor;
-void main() {
-  int k = int(aKey + 0.5);
-  gl_Position = uViewProj * vec4(aPos + uKeyOffset[k], 1.0);
-  vColor = uKeyColor[k];
-}`;
-
-const WEBGL_KEY_FS = `#version 300 es
-precision highp float;
-in vec3 vColor;
-out vec4 outColor;
-void main() {
-  outColor = vec4(vColor, 1.0);
-}`;
-
-// Letters and the word: textured glyphs. aKey >= 0 marks a key letter (offset and color per key);
-// aKey < 0 is a word glyph (its color is per vertex).
-const WEBGL_TEXT_VS = `#version 300 es
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec2 aUv;
-layout(location = 2) in vec3 aColor;
-layout(location = 3) in float aKey;
-uniform mat4 uViewProj;
-uniform vec3 uKeyOffset[26];
-uniform vec3 uKeyText[26];
-out vec2 vUv;
-out vec3 vColor;
-void main() {
-  vec3 p = aPos;
-  vec3 c = aColor;
-  if (aKey >= 0.0) {
-    int k = int(aKey + 0.5);
-    p += uKeyOffset[k];
-    c = uKeyText[k];
-  }
-  gl_Position = uViewProj * vec4(p, 1.0);
-  vUv = aUv;
-  vColor = c;
-}`;
-
-const WEBGL_TEXT_FS = `#version 300 es
-precision highp float;
-in vec2 vUv;
-in vec3 vColor;
-uniform sampler2D uAtlas;
-out vec4 outColor;
-void main() {
-  outColor = vec4(vColor, texture(uAtlas, vUv).a);
-}`;
-
-// Room lines: a flat color with alpha, no texture.
-const WEBGL_ROOM_VS = `#version 300 es
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec4 aColor;
-uniform mat4 uViewProj;
-out vec4 vColor;
-void main() {
-  gl_Position = uViewProj * vec4(aPos, 1.0);
-  vColor = aColor;
-}`;
-
-const WEBGL_ROOM_FS = `#version 300 es
-precision highp float;
-in vec4 vColor;
-out vec4 outColor;
-void main() {
-  outColor = vColor;
-}`;
-
-// Score and bank rows (plan 034 step 8): glyph quads with a color and an alpha per vertex, and the
-// green origin dot (a disc: the fragment is discarded outside the circle).
-const WEBGL_SCORE_VS = `#version 300 es
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec2 aUv;
-layout(location = 2) in vec3 aColor;
-layout(location = 3) in float aAlpha;
-uniform mat4 uViewProj;
-out vec2 vUv;
-out vec3 vColor;
-out float vAlpha;
-void main() {
-  gl_Position = uViewProj * vec4(aPos, 1.0);
-  vUv = aUv;
-  vColor = aColor;
-  vAlpha = aAlpha;
-}`;
-
-const WEBGL_SCORE_FS = `#version 300 es
-precision highp float;
-in vec2 vUv;
-in vec3 vColor;
-in float vAlpha;
-uniform sampler2D uAtlas;
-out vec4 outColor;
-void main() {
-  outColor = vec4(vColor, texture(uAtlas, vUv).a * vAlpha);
-}`;
-
-const WEBGL_DOT_VS = `#version 300 es
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec2 aUv;
-uniform mat4 uViewProj;
-out vec2 vUv;
-void main() {
-  gl_Position = uViewProj * vec4(aPos, 1.0);
-  vUv = aUv;
-}`;
-
-const WEBGL_DOT_FS = `#version 300 es
-precision highp float;
-in vec2 vUv;
-uniform vec3 uDotRgb;
-out vec4 outColor;
-void main() {
-  if (dot(vUv, vUv) > 1.0) discard;
-  outColor = vec4(uDotRgb, 1.0);
-}`;
-
-// Clicked-key outlines (plan 034 step 7): a flat ring per key, one alpha per key from a uniform array.
-const WEBGL_OUTLINE_VS = `#version 300 es
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in float aKey;
-uniform mat4 uViewProj;
-uniform float uOutlineAlpha[26];
-out float vAlpha;
-void main() {
-  gl_Position = uViewProj * vec4(aPos, 1.0);
-  vAlpha = uOutlineAlpha[int(aKey + 0.5)];
-}`;
-
-const WEBGL_OUTLINE_FS = `#version 300 es
-precision highp float;
-in float vAlpha;
-uniform vec3 uOutlineRgb;
-out vec4 outColor;
-void main() {
-  outColor = vec4(uOutlineRgb, vAlpha);
-}`;
-
-// The crosshair is a round dot 5 CSS px across, drawn as a quad and inverted by blending.
-const WEBGL_CROSS_VS = `#version 300 es
-layout(location = 0) in vec2 aDummy;
-uniform vec2 uHalf;
-out vec2 vUv;
-const vec2 corners[6] = vec2[6](
-  vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
-  vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0)
-);
-void main() {
-  vec2 c = corners[gl_VertexID];
-  vUv = c;
-  gl_Position = vec4(c * uHalf, 0.0, 1.0);
-}`;
-
-const WEBGL_CROSS_FS = `#version 300 es
-precision highp float;
-in vec2 vUv;
-out vec4 outColor;
-void main() {
-  if (dot(vUv, vUv) > 1.0) discard;
-  outColor = vec4(1.0);
-}`;
-
-// ------------------------------------------------------------
-// The renderer.
-// ------------------------------------------------------------
-// Without WebGL2 the page shows one plain message and the game does not run. This stands in for the
-// renderer, so the game's startup code can still call it. It draws nothing; script.js ignores clicks
-// while kind is "none", so nothing can be played behind the message.
-function createUnavailableRenderer() {
-  const scene = document.getElementById("scene");
-  scene.style.padding = "16px";
-  scene.textContent = "aim_typer needs WebGL2, which this browser does not provide.";
-  const renderer = { kind: "none", createRowPair: () => ({}), freezeLine: () => false };
-  [
-    "setCamera", "applyConfig", "setLayout", "setKeyState", "setKeyFlash", "setKeyPop", "setWord",
-    "rebuildEnvironment", "setKeyOutline", "setScoreText", "setScoreVisible", "showDebugOriginDot",
-    "playScoreBeat", "resetScoreBeat", "removeRowPair", "setRowPart", "pulseRowPart", "attachLine",
-    "detachLine", "clearLine", "setLineBroken", "fadeLine", "drawLineRange", "unfreezeLine", "draw"
-  ].forEach((name) => {
-    renderer[name] = () => {};
-  });
-  return renderer;
-}
-
 function createWebglRenderer() {
   const canvas = document.createElement("canvas");
   canvas.id = "glCanvas";
@@ -776,6 +115,7 @@ function createWebglRenderer() {
   let scoreFlashRgb = [1, 1, 1];       // scoreBankFlashColor: the overall total's pulse color at its peak
   let rowFlashRgb = [1, 1, 1];         // bankRowPulseFlashColor: the worth's pulse color at its peak
   const scoreRowPairs = [];            // newest first
+  const numberSlot = { cur: 0, from: 0, to: null, start: 0 }; // the overall number's slot, in row steps (plan 051)
   let scoreBeat = null;                // { start, inMs, outMs, fadeMs, lifeMs, depth, scale, flash, glow }
   // Recorded at each rebuild, for the tests only (read through debugScoreRuns): the runs' boxes and scales,
   // and the beat's state (scale, depth, glow weight, elapsed time).
@@ -1498,6 +838,46 @@ function createWebglRenderer() {
     return (x >>> 0) / 4294967296;
   }
 
+  // The row slide (plan 051). A slot is a position in row steps: `to` is its target, and it slides from `from`
+  // starting at `start`. `to` is null until the slot is first set; a new row takes its target at once. No allocation.
+  function slideDurationMs() {
+    const v = CONFIG.bankRowsSlideDuration;
+    return (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 1) * 1000;
+  }
+
+  // The curve for bankRowsSlideEasing, t in 0..1. An unknown name uses easeOutExpo.
+  function slideEase(t) {
+    if (t >= 1) return 1;
+    const name = CONFIG.bankRowsSlideEasing;
+    if (name === "linear") return t;
+    if (name === "easeOutCubic") return 1 - (1 - t) ** 3;
+    if (name === "easeInOutCubic") return t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
+    return 1 - 2 ** (-10 * t);
+  }
+
+  function slideValueAt(slot, now) {
+    const d = slideDurationMs();
+    if (d <= 0 || now - slot.start >= d) return slot.to;
+    const t = Math.max(0, (now - slot.start) / d);
+    return slot.from + (slot.to - slot.from) * slideEase(t);
+  }
+
+  // Gives a slot its target for this rebuild and returns its value now. A target change starts a slide from the
+  // current value, so a change during a slide continues from where it is.
+  function updateSlot(slot, target, now) {
+    if (slot.to === null) {
+      slot.from = target;
+      slot.to = target;
+      slot.start = now;
+    } else if (target !== slot.to) {
+      slot.from = slideValueAt(slot, now);
+      slot.to = target;
+      slot.start = now;
+    }
+    slot.cur = slideValueAt(slot, now);
+    return slot.cur;
+  }
+
   // Rebuilds the score number, the origin dot and the bank rows at time `now`. It runs when the text or a
   // beat or a pulse changed, and on every draw while a beat or a pulse runs. No allocation, no texture upload.
   function rebuildScore(now) {
@@ -1523,7 +903,11 @@ function createWebglRenderer() {
     const rowAlpha = clamp(Number(CONFIG.bankRowsOpacity) || 0, 0, 1);
     const cx = Number(CONFIG.scoreOffsetX) || 0;
     const cz = Number(CONFIG.scoreOffsetZ) || 0;
-    const cy = layoutInfo.worldHeight / 2 + (Number(CONFIG.scoreOffsetY) || 0) + size / 2;
+    // cyBase is the number's place with no row pushed; the rows and the number move from it in row steps.
+    const cyBase = layoutInfo.worldHeight / 2 + (Number(CONFIG.scoreOffsetY) || 0) + size / 2;
+    const top0 = cyBase - size / 2;
+    const step = lineH + gap;
+    const rowsCount = scoreRowPairs.length;
     const originX = Number(CONFIG.scoreBankBeatOriginX) || 0;
     const originY = Number(CONFIG.scoreBankBeatOriginY) || 0;
     let animating = false;
@@ -1556,6 +940,17 @@ function createWebglRenderer() {
     scoreBeatState[2] = beatGlow;
     scoreBeatState[3] = scoreBeat ? now - scoreBeat.start : NaN;
 
+    // Each row and the overall number take their places in row steps (plan 051). The oldest row is slot 0; the
+    // newest is nearest the number, and the number sits one step lower for every row beyond the first.
+    for (let k = 0; k < rowsCount; k += 1) {
+      const slot = scoreRowPairs[k].slot;
+      updateSlot(slot, rowsCount - 1 - k, now);
+      if (slot.cur !== slot.to) animating = true;
+    }
+    const numberValue = updateSlot(numberSlot, Math.max(0, rowsCount - 1), now);
+    if (numberValue !== numberSlot.to) animating = true;
+    const cy = cyBase + numberValue * step;
+
     // Room for every glyph: the number, and per pair the equation (base, " × ", mult, " = ", worth).
     let glyphs = scoreVisible ? scoreText.length : 0;
     for (let k = 0; k < scoreRowPairs.length; k += 1) {
@@ -1578,29 +973,28 @@ function createWebglRenderer() {
     const rowR = clamp(scoreRgb[0] * rest, 0, 1);
     const rowG = clamp(scoreRgb[1] * rest, 0, 1);
     const rowB = clamp(scoreRgb[2] * rest, 0, 1);
-    const top = cy - size / 2;
     for (let k = 0; k < scoreRowPairs.length; k += 1) {
       const pair = scoreRowPairs[k];
       const p = pair.parts;
       const q = pair.pulses;
-      const rowTop = top - k * (lineH + gap);
-      const eqY = rowTop - 1.5 * lineH + (Number(CONFIG.bankRowsOffsetY) || 0);
+      const eqY = top0 - 1.5 * lineH + (Number(CONFIG.bankRowsOffsetY) || 0) + pair.slot.cur * step;
       const wBase = measureRun(p.base, atlas, rowSize);
       const wMult = measureRun(p.mult, atlas, rowSize);
       const wWorth = measureRun(p.worth, atlas, rowSize);
       const wSep1 = measureRun(" × ", atlas, rowSize);
       const wSep2 = measureRun(" = ", atlas, rowSize);
-      // Fixed slots (plan 037). A slot is its configured width in digit-widths. It grows only when a text is wider
-      // than that piece has ever been for this pair, and never shrinks, so the row does not move back and forth.
+      // Fixed slots (plan 037). The base and multiplier slots are their configured width in digit-widths. Each grows
+      // only when a text is wider than that piece has ever been for this pair, and never shrinks, so the row does not
+      // move back and forth. The worth is left-aligned and grows to the right, so it never grows a slot: only its
+      // configured width is reserved, for centering.
       const zeroAdv = measureRun("0", atlas, rowSize);
       const pieceGap = Math.max(0, Number(CONFIG.bankRowsPieceGap) || 0);
       pair.maxW.base = Math.max(pair.maxW.base, wBase);
       pair.maxW.mult = Math.max(pair.maxW.mult, wMult);
-      pair.maxW.worth = Math.max(pair.maxW.worth, wWorth);
       const slotBase = Math.max(Math.max(0, Number(CONFIG.bankRowsBaseSlotChars) || 0) * zeroAdv, pair.maxW.base);
       const slotMult = Math.max(Math.max(0, Number(CONFIG.bankRowsMultSlotChars) || 0) * zeroAdv, pair.maxW.mult);
-      const slotWorth = Math.max(Math.max(0, Number(CONFIG.bankRowsWorthSlotChars) || 0) * zeroAdv, pair.maxW.worth);
-      // The row is centered on cx. A grown slot pushes the pieces on either side out by half its growth.
+      const slotWorth = Math.max(0, Number(CONFIG.bankRowsWorthSlotChars) || 0) * zeroAdv;
+      // The row is centered on cx. A grown base or multiplier slot pushes the pieces on either side out by half its growth.
       const total = slotBase + pieceGap + wSep1 + pieceGap + slotMult + pieceGap + wSep2 + pieceGap + slotWorth;
       const x0 = cx - total / 2;
       // Base: right-aligned in its slot.
@@ -1618,9 +1012,10 @@ function createWebglRenderer() {
       // =
       const sep2X = multStart + slotMult + pieceGap;
       writeRun(" = ", sep2X, eqY, cz, rowSize, 1, sep2X, eqY, rowR, rowG, rowB, rowAlpha, atlas);
-      // Worth: right-aligned in its slot. Its pulse scales about its own text center.
+      // Worth: left-aligned at a fixed place, right after the = and its gap. New digits grow to the right.
+      // Its pulse scales about its own text center.
       const worthStart = sep2X + wSep2 + pieceGap;
-      const worthX = worthStart + slotWorth - wWorth;
+      const worthX = worthStart;
       const worthScale = pulseScaleAt(q.worth, now);
       if (pulseRunning(q.worth, now)) animating = true;
       // The worth's glow: white at its peak, fading back to the row color (no glow while the score is unlit).
@@ -2143,7 +1538,8 @@ function createWebglRenderer() {
         parts: { base: "", baseFull: "", mult: "", worth: "" },
         pulses: { base: null, mult: null, worth: null },
         maxW: { base: 0, mult: 0, worth: 0 },
-        style: { on: false, x: 0, y: 0, scale: 1, pivotX: 0, pivotY: 0, r: 0, g: 0, b: 0, a: 0, atlas: null, angle: 0 }
+        style: { on: false, x: 0, y: 0, scale: 1, pivotX: 0, pivotY: 0, r: 0, g: 0, b: 0, a: 0, atlas: null, angle: 0 },
+        slot: { cur: 0, from: 0, to: null, start: 0 }
       };
       scoreRowPairs.unshift(handle);
       scoreDirty = true;
