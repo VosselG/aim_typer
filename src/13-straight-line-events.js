@@ -32,7 +32,7 @@ function breakStraightLine(reason = "broken", showBroken = true, renderLastGeome
   return reason;
 }
 
-function landStraightLine(timestamp = performance.now()) {
+function landStraightLine(timestamp = gameNow()) {
   if (lineState !== LINE_STATE.TRACKING) return false;
 
   if (!lineRawFinalEvaluated && isAimedAtRequiredTarget()) {
@@ -52,7 +52,7 @@ function landStraightLine(timestamp = performance.now()) {
   landedLinePoints = Math.max(0, currentLinePoints);
   landedIncomingDirX = lineLastValidDirX || lineReferenceDirX;
   landedIncomingDirY = lineLastValidDirY || lineReferenceDirY;
-  landedAtTime = Number.isFinite(timestamp) ? timestamp : performance.now();
+  landedAtTime = Number.isFinite(timestamp) ? timestamp : gameNow();
   lineState = LINE_STATE.LANDED;
   lineRawGateActive = false;
 
@@ -75,7 +75,7 @@ function canResolveStraightLineSettle() {
 
 function resolveStraightLineLowSpeedSettle(
   attemptId = lineAttemptId,
-  timestamp = performance.now()
+  timestamp = gameNow()
 ) {
   if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return false;
   if (!canResolveStraightLineSettle()) return false;
@@ -90,7 +90,7 @@ function resolveStraightLineLowSpeedSettle(
 
 function resolveStraightLineFullStop(
   attemptId = lineAttemptId,
-  timestamp = performance.now()
+  timestamp = gameNow()
 ) {
   if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return false;
   if (!canResolveStraightLineSettle()) return false;
@@ -114,7 +114,7 @@ function resolveStraightLineFullStop(
   return true;
 }
 
-function updateSettleCandidate(timestamp = performance.now()) {
+function updateSettleCandidate(timestamp = gameNow()) {
   if (lineState !== LINE_STATE.TRACKING) {
     clearSettleCandidateTimer();
     return;
@@ -144,10 +144,10 @@ function updateSettleCandidate(timestamp = performance.now()) {
     return;
   }
 
-  settleCandidateTimer = window.setTimeout(() => {
+  settleCandidateTimer = gameSetTimeout(() => {
     settleCandidateTimer = 0;
     if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return;
-    resolveStraightLineLowSpeedSettle(attemptId, performance.now());
+    resolveStraightLineLowSpeedSettle(attemptId, gameNow());
   }, confirmMs);
 }
 
@@ -158,7 +158,7 @@ function scheduleRenderedAimIdleCheck() {
   const attemptId = lineAttemptId;
   const confirmMs = Math.max(0, Number(CONFIG.straightLineSettleConfirmMs) || 0);
 
-  renderedAimIdleTimer = window.setTimeout(() => {
+  renderedAimIdleTimer = gameSetTimeout(() => {
     renderedAimIdleTimer = 0;
     if (attemptId !== lineAttemptId || lineState !== LINE_STATE.TRACKING) return;
 
@@ -166,7 +166,7 @@ function scheduleRenderedAimIdleCheck() {
     // the visible camera is fully still. Only this confirmed full stop may
     // turn an off-target slowing stroke into BROKEN.
     renderedAimSpeed = 0;
-    resolveStraightLineFullStop(attemptId, performance.now());
+    resolveStraightLineFullStop(attemptId, gameNow());
   }, confirmMs);
 }
 
@@ -181,7 +181,7 @@ function scheduleLandedExitCheck() {
     return;
   }
 
-  landedExitTimer = window.setTimeout(() => {
+  landedExitTimer = gameSetTimeout(() => {
     landedExitTimer = 0;
     if (attemptId !== lineAttemptId || lineState !== LINE_STATE.LANDED) return;
     if (!isAimedAtRequiredTarget()) {
@@ -193,7 +193,7 @@ function scheduleLandedExitCheck() {
 function updateLandedValidity(timestamp, magnitude, deltaYaw, deltaPitch) {
   if (lineState !== LINE_STATE.LANDED) return;
 
-  const now = Number.isFinite(timestamp) ? timestamp : performance.now();
+  const now = Number.isFinite(timestamp) ? timestamp : gameNow();
   if (now <= landedAtTime) return;
 
   if (isAimedAtRequiredTarget()) {

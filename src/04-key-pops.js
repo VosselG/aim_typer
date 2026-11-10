@@ -68,7 +68,7 @@ function setKeyPopTarget(letter, target, now) {
 // A key is written once more after its pop ends, so it lands exactly on its target.
 // The active proxy uses the same distance as its base key.
 function renderKeyPops() {
-  const now = performance.now();
+  const now = gameNow();
   let animating = false;
   keyPopStates.forEach((state, letter) => {
     const moving = state.duration > 0 && now < state.startTime + state.duration;
@@ -87,7 +87,7 @@ function renderKeyPops() {
   if (animating) requestFrame();
 }
 
-function keyPopsMoving(now = performance.now()) {
+function keyPopsMoving(now = gameNow()) {
   let moving = false;
   keyPopStates.forEach((state) => {
     if (state.duration > 0 && now < state.startTime + state.duration) moving = true;
@@ -109,7 +109,7 @@ function updateKeyDimming() {
   const followingLetter = word[typed.length + 1] || null;
   const fullPop = Math.max(0, Number(CONFIG.keyPopDepth) || 0);
   const previewPop = fullPop * clamp(CONFIG.followingPopRatio, 0, 1);
-  const now = performance.now();
+  const now = gameNow();
 
   KEY_LETTERS.forEach((letter) => {
     const isNext = letter === nextLetter;

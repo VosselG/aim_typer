@@ -21,7 +21,7 @@ FILE LAYOUT
 - Topic of each file:
   - 01 config: CONFIG
   - 02 words: the word list
-  - 03 helpers layout: small helpers, computeKeyLayout
+  - 03 helpers layout: small helpers, computeKeyLayout, the game clock and pausable timers
   - 04 key pops: easing, key pop, key dimming
   - 05 score display: font name, score formatting, chain count, updateScoreDisplay
   - 06 scene and renderer: typed text, camera values, scene, page query, renderer
@@ -43,7 +43,7 @@ FILE LAYOUT
   - 22 config apply: warpKeys, applyConfig
   - 23 fire: key hit test, fireAtCrosshair
   - 24 frame loop: frame loop
-  - 25 input: counter-flick, mouse, click, blur, resize listeners
+  - 25 input: counter-flick, mouse, click, pause, blur, resize listeners
   - 26 startup: the final start-up calls
 - Topic of each renderer file (render/):
   - 01 constants: file header comment, the WEBGL_* constants
@@ -82,7 +82,7 @@ Core interaction
 ----------------
 - The game is viewed from a first-person perspective in front of the keyboard.
 - Mouse movement controls 3D aim/look.
-- Clicking while pointer lock is active fires at the key under the center crosshair.
+- Left clicking (any button except the right one) while pointer lock is active fires at the key under the center crosshair. The right button never fires: it pauses and resumes (see PAUSE).
 - Physical keyboard typing must not control the game.
 - The keyboard is curved toward the player, not away from the player.
 - Keys should visually face toward the player.
@@ -219,6 +219,7 @@ Hit-flash rule:
 - Every key click that triggers the hit flash must visibly show the configured hit color, including when the same letter remains the next target in a repeated-letter sequence.
 - The hit color is controlled by CONFIG.hitKeyColor as a hex value. Current default: #0066ff.
 - Re-triggering the same key before its flash ends restarts the flash timer rather than allowing an older timer to cut the new flash short.
+- A click on a key that is not the required letter flashes `wrongKeyColor` / `wrongKeyTextColor` (default #4d4d4d / #ffffff, a slight gray) for `keyFlashMs` instead of the hit color. It makes no sound and changes no game state.
 
 
 CONFIDENCE KEY STATES
@@ -226,7 +227,7 @@ CONFIDENCE KEY STATES
 - Only the single letter immediately following the current target uses `futureKeyColor` (default #404040, roughly 25%). All later letters remain inactive/dark until they become the immediate follow-up.
 - The immediate required target uses `targetKeyColor` (default #999999, roughly 60%).
 - When the centered crosshair is actually over the immediate required target, it uses `hoverKeyColor` (default #ffffff) with `hoverKeyTextColor` (default #000000).
-- Hit flash has highest visual priority and uses `hitKeyColor` / `hitKeyTextColor`.
+- Flash has highest visual priority: a correct click uses `hitKeyColor` / `hitKeyTextColor`, a wrong click uses `wrongKeyColor` / `wrongKeyTextColor`.
 - The immediately following character alone receives both the 25% preview color and `followingPopRatio` preview depth.
 - Repeated letters must preserve hit-flash priority even when the same physical key remains the target.
 
@@ -344,6 +345,13 @@ ORCHESTRA HIT ON WORTH PULSE
 - A worth pulse that comes less than `orchHitMinGapSeconds` (default 0.25 s) after the last audible hit plays no sound. The gap is measured from the last hit that played. The pulse itself (worth, glow, font, tilt, pool, drain) is unchanged, and the pitch still rises by one step for every worth pulse in the chain, including silent ones.
 - If the file cannot be loaded, the hit is silent and the game runs unchanged.
 - The hit reads game state only. It never affects scoring, banking, or timing.
+
+CORRECT CLICK SOUND
+-------------------
+- Every accepted correct click plays one light low "thud" made with Web Audio: a short burst of noise through two low-pass filters in series with a 1.5 ms soft attack. No oscillator, no bright transient and no audio files. It is deliberately unlike the aim-line tick (high, band-passed, random pitch) and has no highs, so it blends with the real mouse click instead of clashing with it.
+- A click on a wrong key plays no sound.
+- The click is scheduled just ahead of the corrected audio clock (audioClockNow() plus SOUND_TICK_LEAD_SECONDS, never before currentTime), like the aim-line tick, so a lagging audio clock can never skip its short envelopes and make it silent.
+- Values: `soundClickVolume`, `soundClickPitchHz` (the low-pass cutoff of the thud), `soundClickDecayMs` (at most 50). The master `soundEnabled` also controls it. It reads game state only and never affects scoring or timing.
 
 WORD-LEVEL BANKING / PERSISTENT SUCCESSFUL AIM LINES
 -----------------------------------------------------
@@ -503,6 +511,13 @@ BANK ROWS
 - The worth pulse also glows: its color goes to `bankRowPulseFlashColor` (default #ffffff, white) at the peak and fades back to the row color over `bankRowPulseFlashFadeDuration` (default 0.5 s), starting at the peak. The multiplier pulse does not glow.
 - The worth pulse also switches font and tilts. For `bankRowPulseStyleDuration` (default 0.5 s) after each worth pulse, the worth is drawn in `bankRowPulseStyleFontFamily` (default Bowlby One) and turned by a random angle whose size is between `bankRowPulseStyleTiltMinDegrees` (default 6°) and `bankRowPulseStyleTiltDegrees` (default 15°), in a direction that flips from the previous worth pulse with probability `bankRowPulseStyleTiltFlipChance` (default 0.7), chosen for each pulse. Both snap back when the window ends. The worth stays centered on the worth's own place, and the row does not move. The base and the multiplier are not affected.
 - `bankRowsFontSize`, `bankRowsOpacity`, `bankRowsGap`, `bankRowsOffsetY`, `bankRowsSlideDuration`, `bankRowsSlideEasing`, `bankRowsDecimals`, `bankDrainRate`, `bankRowPulseScale`, `bankRowPulseInDuration`, `bankRowPulseOutDuration`, `bankRowPulseFlashColor`, `bankRowPulseFlashFadeDuration`, `bankRowPulseStyleFontFamily`, `bankRowPulseStyleDuration`, `bankRowPulseStyleTiltDegrees`, `bankRowPulseStyleTiltMinDegrees` and `bankRowPulseStyleTiltFlipChance` are CONFIG values.
+
+PAUSE
+-----
+- A right click (while the pointer is locked) pauses the game; a right click again resumes it. The right button never fires at a key and the browser's context menu does not open.
+- A pause is a full freeze: no mouse look, no clicks, and no game time passes. Eating, drains, pulses, key pops and flashes, aim smoothing, word timers and aim-line timers all stand still and continue exactly where they stopped. Sound is suspended and resumes with the game.
+- This works through the game clock: all game time reads `gameNow()` (the real clock minus the time spent paused) and all game timers are `gameSetTimeout` / `gameClearTimeout` (src/03). Without a pause `gameNow()` equals `performance.now()`. The sound scheduler and the loading screen keep the real clock. New game code must use `gameNow()` and `gameSetTimeout`, never `performance.now()` or `window.setTimeout`, for anything that must stop while paused.
+- While paused the screen is dimmed and the word `paused.` is shown in the middle (plain text, nothing else yet). Losing the pointer lock while paused keeps the game paused; the next click only takes the lock again.
 
 LOADING SCREEN
 --------------

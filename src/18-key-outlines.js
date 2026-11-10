@@ -24,7 +24,7 @@ function holdKeyOutline(letter) {
   state.holds += 1;
   state.generation += 1;
   if (state.flashTimer) {
-    window.clearTimeout(state.flashTimer);
+    gameClearTimeout(state.flashTimer);
     state.flashTimer = 0;
   }
   state.flashing = false;
@@ -38,7 +38,7 @@ function flashAndReleaseKeyOutline(letter) {
   state.generation += 1;
   const generation = state.generation;
   if (state.flashTimer) {
-    window.clearTimeout(state.flashTimer);
+    gameClearTimeout(state.flashTimer);
     state.flashTimer = 0;
   }
 
@@ -59,12 +59,12 @@ function flashAndReleaseKeyOutline(letter) {
     finish();
     return;
   }
-  state.flashTimer = window.setTimeout(finish, flashMs);
+  state.flashTimer = gameSetTimeout(finish, flashMs);
 }
 
 function clearAllKeyOutlineVisuals() {
   keyOutlineStateByLetter.forEach((state, letter) => {
-    if (state.flashTimer) window.clearTimeout(state.flashTimer);
+    if (state.flashTimer) gameClearTimeout(state.flashTimer);
     state.flashTimer = 0;
     state.holds = 0;
     state.generation += 1;

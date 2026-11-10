@@ -77,7 +77,7 @@ function beginCompletedWordBankTransfer() {
     return points;
   }
 
-  const now = performance.now();
+  const now = gameNow();
   const batch = {
     id: nextWordBankTransferId++,
     entries,

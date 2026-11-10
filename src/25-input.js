@@ -20,9 +20,44 @@ function recordCounterFlickMovement(event) {
   }
 }
 
+// Pause (plan 055): a full freeze. Right click toggles it. See PAUSE in the rules.
+const pauseScreen = document.getElementById("pauseScreen");
+
+function pauseGame() {
+  if (gamePaused) return;
+  gamePauseStartedAt = performance.now();
+  gamePaused = true;
+  pauseGameTimers();
+  if (audioContext && audioContext.state === "running") {
+    const suspended = audioContext.suspend();
+    if (suspended && typeof suspended.catch === "function") suspended.catch(() => {});
+  }
+  if (pauseScreen) pauseScreen.classList.add("is-visible");
+}
+
+function resumeGame() {
+  if (!gamePaused) return;
+  gamePausedTotalMs += performance.now() - gamePauseStartedAt;
+  gamePaused = false;
+  if (pauseScreen) pauseScreen.classList.remove("is-visible");
+  audioClockOffset = -Infinity; // the audio clock stood still, so the locked offset must be measured again
+  if (audioContext && audioContext.state === "suspended") {
+    const resumed = audioContext.resume();
+    if (resumed && typeof resumed.catch === "function") resumed.catch(() => {});
+  }
+  resumeGameTimers();
+  requestFrame();
+}
+
+function toggleGamePause() {
+  if (gamePaused) resumeGame();
+  else pauseGame();
+}
+
 // Mouse-look only. Physical keyboard input is intentionally unused.
 document.addEventListener("mousemove", (event) => {
   if (document.pointerLockElement !== scene) return;
+  if (gamePaused) return;
 
   // A new target waits for fresh physical input so residual lerp motion from
   // the previous flick cannot accidentally start the next scoring line.
@@ -77,7 +112,19 @@ document.addEventListener("mousedown", (event) => {
     return;
   }
 
+  // The right button pauses and resumes. It never fires at a key.
+  if (event.button === 2) {
+    toggleGamePause();
+    return;
+  }
+
+  if (gamePaused) return;
   fireAtCrosshair();
+});
+
+// The right click must not open the browser's menu.
+document.addEventListener("contextmenu", (event) => {
+  if (renderer.kind === "webgl") event.preventDefault();
 });
 
 function handleStraightLineInterruption(reason) {

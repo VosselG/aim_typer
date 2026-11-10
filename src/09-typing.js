@@ -37,7 +37,7 @@ function pressLetter(letter) {
   renderWord();
 
   if (completed) {
-    window.setTimeout(nextWord, CONFIG.nextWordDelayMs);
+    gameSetTimeout(nextWord, CONFIG.nextWordDelayMs);
   }
 
   return { correct: true, completed };
@@ -48,15 +48,19 @@ const keyFlashTimers = new Map();
 function flashKey(letter) {
   if (!letter) return;
 
+  // A click on a key that is not the required letter flashes gray (wrongKeyColor)
+  // instead of the hit color. Wrong clicks flash gray, correct clicks flash blue.
+  const wrong = letter !== (currentWord()[typed.length] || null);
+
   // Flash both the normal key and the top active-key proxy. This matters for
   // repeated letters: the same key can remain the white target after a hit,
   // so the proxy would otherwise cover the hit flash underneath it.
-  renderer.setKeyFlash(letter, true);
+  renderer.setKeyFlash(letter, true, wrong);
 
   const previousTimer = keyFlashTimers.get(letter);
-  if (previousTimer) window.clearTimeout(previousTimer);
+  if (previousTimer) gameClearTimeout(previousTimer);
 
-  const timer = window.setTimeout(() => {
+  const timer = gameSetTimeout(() => {
     renderer.setKeyFlash(letter, false);
     keyFlashTimers.delete(letter);
   }, Math.max(0, Number(CONFIG.keyFlashMs) || 0));

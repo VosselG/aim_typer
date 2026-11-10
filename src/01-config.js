@@ -31,12 +31,14 @@ const CONFIG = {
   targetKeyColor: "#999999",   // ~60% brightness for the immediate next target.
   hoverKeyColor: "#ffffff",    // 100% brightness when the crosshair is on the target.
   hitKeyColor: "#0066ff",      // successful/pressed hit flash.
+  wrongKeyColor: "#4d4d4d",     // click on a wrong key: slight gray flash instead of the hit color.
 
   inactiveKeyTextColor: "#666666",
   futureKeyTextColor: "#ffffff",
   targetKeyTextColor: "#ffffff",
   hoverKeyTextColor: "#000000",
   hitKeyTextColor: "#ffffff",
+  wrongKeyTextColor: "#ffffff",
 
   // Straight-line movement / banking.
   straightLineEnabled: true,
@@ -75,6 +77,9 @@ const CONFIG = {
   // Aim-line tick sound (procedural Web Audio).
   soundEnabled: true,            // true/false. Master toggle for all procedural sound.
   soundVolume: 0.02,             // 0-1. Peak loudness of one tick.
+  soundClickVolume: 0.25,        // 0-1. Peak loudness of the correct-click thud. Lower = lighter. It repeats a lot, so keep it soft.
+  soundClickPitchHz: 800,       // Hz. Low-pass cutoff of the correct-click thud. Lower = deeper and duller, higher = brighter (above about 2000 it starts to click again).
+  soundClickDecayMs: 24,        // ms. How long the correct-click thud lasts (at most 50). Shorter = lighter and snappier.
   soundTickSpacingDegrees: 2,        // degrees of drawn line per tick at steady speed, so tick rate = line speed / this. Smaller = more ticks.
   soundTickPitchHz: 8000,        // Hz. Center frequency of the click (bandpass).
   soundTickPitchVariation: 0.05, // 0-1. Random +/- spread so ticks do not sound identical.

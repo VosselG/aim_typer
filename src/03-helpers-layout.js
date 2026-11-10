@@ -126,3 +126,62 @@ function computeKeyLayout(viewportWidth) {
   return { keys, worldWidth, worldHeight, wordHeight, keyboardHeight };
 }
 
+// ------------------------------------------------------------
+// The game clock and pausable timers (plan 055). All game time (animations, drains, pulses, flashes, line timers)
+// reads gameNow(), which stands still while the game is paused. Without a pause gameNow() is performance.now() exactly.
+// The sound scheduler and the loading screen keep the real clock.
+// ------------------------------------------------------------
+let gamePaused = false;
+let gamePauseStartedAt = 0;   // performance.now() when the current pause began
+let gamePausedTotalMs = 0;    // total real time spent paused, taken off every game time
+
+// A real-clock time (performance.now(), a rAF timestamp, an event timeStamp) as game time.
+function gameTime(rawMs) {
+  return (gamePaused ? gamePauseStartedAt : rawMs) - gamePausedTotalMs;
+}
+
+function gameNow() {
+  return gameTime(performance.now());
+}
+
+// A setTimeout whose countdown stops while the game is paused. Returns an id for gameClearTimeout (never 0).
+const gameTimers = new Map(); // id -> { fn, dueAt (game time), handle }
+let gameTimerNextId = 1;
+
+function armGameTimer(id, timer, ms) {
+  timer.handle = window.setTimeout(() => {
+    gameTimers.delete(id);
+    timer.fn();
+  }, Math.max(0, ms));
+}
+
+function gameSetTimeout(fn, ms) {
+  const id = gameTimerNextId;
+  gameTimerNextId += 1;
+  const timer = { fn, dueAt: gameNow() + (Number(ms) || 0), handle: 0 };
+  gameTimers.set(id, timer);
+  if (!gamePaused) armGameTimer(id, timer, ms);
+  return id;
+}
+
+function gameClearTimeout(id) {
+  const timer = gameTimers.get(id);
+  if (!timer) return;
+  if (timer.handle) window.clearTimeout(timer.handle);
+  gameTimers.delete(id);
+}
+
+function pauseGameTimers() {
+  gameTimers.forEach((timer) => {
+    if (timer.handle) window.clearTimeout(timer.handle);
+    timer.handle = 0;
+  });
+}
+
+function resumeGameTimers() {
+  const now = gameNow();
+  gameTimers.forEach((timer, id) => {
+    armGameTimer(id, timer, Math.max(0, timer.dueAt - now));
+  });
+}
+

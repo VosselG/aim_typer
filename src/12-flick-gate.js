@@ -1,6 +1,6 @@
 function rawEventTime(event) {
   const timestamp = Number(event?.timeStamp);
-  return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : performance.now();
+  return Number.isFinite(timestamp) && timestamp > 0 ? gameTime(timestamp) : gameNow();
 }
 
 function rawBurstWindowMs() {

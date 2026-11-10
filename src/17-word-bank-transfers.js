@@ -21,7 +21,7 @@ function triggerNewlyCompletedAimLineBeats(batch, previousConsumedDegrees) {
     if (previous < endDegrees - epsilon && current >= endDegrees - epsilon) {
       entry.bankBeatTriggered = true;
       // Settle the drain up to this line end first, so the drain before it is counted and nothing moves into the pause.
-      drainBankPool(batch, performance.now());
+      drainBankPool(batch, gameNow());
       const linePoints = Math.max(0, Number(entry.points) || 0);
       batch.pool += linePoints;
       batch.pooledLinePoints += linePoints;
@@ -31,7 +31,7 @@ function triggerNewlyCompletedAimLineBeats(batch, previousConsumedDegrees) {
       const maxSemitones = positiveNumber(CONFIG.orchHitMaxSemitones, 24, 0);
       const hitSemitones = startSemitones + Math.min(orchHitStep * stepSemitones, maxSemitones);
       const minGapMs = Math.max(0, Number(CONFIG.orchHitMinGapSeconds) || 0) * 1000;
-      const hitNow = performance.now();
+      const hitNow = gameNow();
       if (hitNow - orchHitLastPlayedAt >= minGapMs) {
         playOrchHit(hitSemitones);
         orchHitLastPlayedAt = hitNow;
@@ -198,7 +198,7 @@ function updateWordBankTransfers(timestamp) {
   // Outline points reach their batch's pool before the pools drain.
   updateKeyOutlineReleases();
 
-  const drainNow = performance.now();
+  const drainNow = gameNow();
   wordBankTransfers.forEach((batch) => drainBankPool(batch, drainNow));
   scoreDrains.forEach((drain) => drainBankPool(drain.batch, drainNow));
 

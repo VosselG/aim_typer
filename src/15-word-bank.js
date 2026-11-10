@@ -67,7 +67,7 @@ function computeWordBankTransferScoreOverride() {
   scoreDisplayOverride = bankedScore - held;
 }
 
-// Moves part of a batch's worth pool into the overall number. Uses performance.now(), not the frame timestamp.
+// Moves part of a batch's worth pool into the overall number. Uses gameNow(), not the frame timestamp.
 function drainBankPool(batch, now) {
   // A worth pulse starts a pause (see startBankDrainPause). Time inside the pause is never counted.
   const holdUntil = batch.drainHoldUntil || 0;

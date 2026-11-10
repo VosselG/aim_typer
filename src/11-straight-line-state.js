@@ -1,18 +1,18 @@
 function clearRenderedAimIdleTimer() {
   if (!renderedAimIdleTimer) return;
-  window.clearTimeout(renderedAimIdleTimer);
+  gameClearTimeout(renderedAimIdleTimer);
   renderedAimIdleTimer = 0;
 }
 
 function clearSettleCandidateTimer() {
   if (!settleCandidateTimer) return;
-  window.clearTimeout(settleCandidateTimer);
+  gameClearTimeout(settleCandidateTimer);
   settleCandidateTimer = 0;
 }
 
 function clearLandedExitTimer() {
   if (!landedExitTimer) return;
-  window.clearTimeout(landedExitTimer);
+  gameClearTimeout(landedExitTimer);
   landedExitTimer = 0;
 }
 
@@ -25,7 +25,7 @@ function clearStraightLineStateTimers() {
 function syncRenderedAimSample(resetSpeed = true) {
   previousRenderedYaw = cameraYaw;
   previousRenderedPitch = cameraPitch;
-  previousRenderedSampleTime = performance.now();
+  previousRenderedSampleTime = gameNow();
 
   if (resetSpeed) {
     clearRenderedAimIdleTimer();

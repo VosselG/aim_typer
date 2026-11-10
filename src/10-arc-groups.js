@@ -5,7 +5,7 @@ function maxWordArcGroupCapacity() {
 
 function clearArcGroupFadeTimer(group) {
   if (!group || !group.fadeTimer) return;
-  window.clearTimeout(group.fadeTimer);
+  gameClearTimeout(group.fadeTimer);
   group.fadeTimer = 0;
 }
 
@@ -230,7 +230,7 @@ function hideArcGroupVisual(group, immediate = false, broken = false) {
   renderer.fadeLine(group);
 
   const generation = group.visualGeneration;
-  group.fadeTimer = window.setTimeout(() => {
+  group.fadeTimer = gameSetTimeout(() => {
     if (generation !== group.visualGeneration) return;
     clearArcGroupSegments(group);
     group.fadeTimer = 0;

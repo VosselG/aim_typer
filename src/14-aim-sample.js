@@ -1,5 +1,5 @@
-function sampleRenderedAim(timestamp = performance.now()) {
-  const now = Number.isFinite(timestamp) ? timestamp : performance.now();
+function sampleRenderedAim(timestamp = gameNow()) {
+  const now = Number.isFinite(timestamp) ? timestamp : gameNow();
   const deltaYaw = cameraYaw - previousRenderedYaw;
   const deltaPitch = cameraPitch - previousRenderedPitch;
   const deltaMs = Math.max(0, now - previousRenderedSampleTime);

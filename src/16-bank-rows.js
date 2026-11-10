@@ -44,7 +44,7 @@ function pulseBankRowWorth(batch) {
 // After each worth pulse, this pool waits bankDrainPauseDuration seconds before it drains again.
 function startBankDrainPause(batch) {
   const pauseMs = Math.max(0, Number(CONFIG.bankDrainPauseDuration) || 0) * 1000;
-  batch.drainHoldUntil = performance.now() + pauseMs;
+  batch.drainHoldUntil = gameNow() + pauseMs;
 }
 
 // Runs every frame: only sets text, and only when it changed.

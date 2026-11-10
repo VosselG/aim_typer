@@ -49,7 +49,7 @@ function ensureAudio() {
   // The hit is normally loaded at page load (startLoadingSound); this is the fallback when sound was off then.
   if (!orchHitBufferRequested) loadOrchHitBuffer(audioContext);
 
-  if (audioContext.state === "suspended") {
+  if (audioContext.state === "suspended" && !gamePaused) {
     const resumed = audioContext.resume();
     if (resumed && typeof resumed.catch === "function") resumed.catch(() => {});
   }
@@ -101,6 +101,52 @@ function playAimLineTick(startTime) {
   source.stop(start + decaySeconds + 0.01);
 }
 
+// The correct-click sound (plan 058): a light low "thud" made of noise. One layer of the shared noise buffer goes through
+// two low-pass filters in series (nothing bright is left) with a 1.5 ms soft attack, so it blends with the real mouse
+// click instead of adding a second high click on top. Fixed pitch, no random variation. It is scheduled just ahead of
+// the audio clock (plan 057) so a lagging currentTime can never make it silent.
+function playCorrectClickSound() {
+  if (!CONFIG.soundEnabled) return;
+  const context = ensureAudio();
+  if (!context || !audioMasterGain || !audioTickNoise) return;
+  const peak = clamp(Number(CONFIG.soundClickVolume) || 0, 0, 1);
+  if (peak <= 0) return;
+  // The shared noise buffer is 60 ms long: soft attack (1.5 ms) plus decay must stay inside it, so the decay is at most 50 ms.
+  const attackSeconds = 0.0015;
+  const decaySeconds = Math.min(positiveNumber(CONFIG.soundClickDecayMs, 24, 2), 50) / 1000;
+  const cutoffHz = positiveNumber(CONFIG.soundClickPitchHz, 800, 100);
+  // Never in the audio past (plan 057): currentTime can lag the audio that is being rendered, which would skip the
+  // short envelopes and make the click silent. Same clock and headroom as the aim-line tick.
+  const start = Math.max(audioClockNow(), context.currentTime) + SOUND_TICK_LEAD_SECONDS;
+
+  const source = context.createBufferSource();
+  source.buffer = audioTickNoise;
+  const lowPassA = context.createBiquadFilter();
+  lowPassA.type = "lowpass";
+  lowPassA.frequency.value = cutoffHz;
+  lowPassA.Q.value = 0.7;
+  const lowPassB = context.createBiquadFilter();
+  lowPassB.type = "lowpass";
+  lowPassB.frequency.value = cutoffHz;
+  lowPassB.Q.value = 0.7;
+  const envelope = context.createGain();
+  envelope.gain.setValueAtTime(0.0001, start);
+  envelope.gain.linearRampToValueAtTime(peak, start + attackSeconds);
+  envelope.gain.exponentialRampToValueAtTime(0.0001, start + attackSeconds + decaySeconds);
+  source.connect(lowPassA);
+  lowPassA.connect(lowPassB);
+  lowPassB.connect(envelope);
+  envelope.connect(audioMasterGain);
+  source.onended = () => {
+    source.disconnect();
+    lowPassA.disconnect();
+    lowPassB.disconnect();
+    envelope.disconnect();
+  };
+  source.start(start);
+  source.stop(start + attackSeconds + decaySeconds + 0.01);
+}
+
 // One orchestra hit from assets/audio. The mp3 is shipped inside
 // assets/audio/orch-hit-worth-pulse.js as base64 and loaded with a script tag, so it
 // also loads when index.html is opened from disk (file://), where fetch is blocked.
@@ -108,7 +154,7 @@ function playAimLineTick(startTime) {
 // per pitch and cached.
 const ORCH_HIT_SOUND_SCRIPT = "assets/audio/orch-hit-worth-pulse.js";
 let orchHitStep = 0;
-let orchHitLastPlayedAt = -Infinity; // performance.now() of the last hit that played (plan 044)
+let orchHitLastPlayedAt = -Infinity; // gameNow() of the last hit that played (plan 044)
 let orchHitBuffer = null;
 let orchHitBufferRequested = false;
 const orchHitPitchCache = new Map();

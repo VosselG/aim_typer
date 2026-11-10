@@ -45,7 +45,7 @@ function createWebglRenderer() {
   const keyColors = new Float32Array(26 * 3);
   const keyTextColors = new Float32Array(26 * 3);
   const keyStates = new Array(26).fill("inactive");
-  const keyFlashed = new Array(26).fill(false);
+  const keyFlashed = new Array(26).fill(0); // 0 = none, 1 = hit, 2 = wrong
   const viewMatrix = new Float32Array(16);
   const clearColor = [0, 0, 0, 1];
   let letterSizePx = 18;
@@ -425,24 +425,27 @@ function createWebglRenderer() {
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
   }
 
-  // Priority: flash, then hover, then target, then following, then inactive.
+  // Priority: flash (hit or wrong), then hover, then target, then following, then inactive.
   function updateKeyColors() {
     const face = {
       inactive: webglHexToRgb(validHexColor(CONFIG.inactiveKeyColor, "#0d0d0d")),
       following: webglHexToRgb(validHexColor(CONFIG.futureKeyColor, "#404040")),
       target: webglHexToRgb(validHexColor(CONFIG.targetKeyColor, "#999999")),
       hover: webglHexToRgb(validHexColor(CONFIG.hoverKeyColor, "#ffffff")),
-      hit: webglHexToRgb(validHexColor(CONFIG.hitKeyColor, "#0066ff"))
+      hit: webglHexToRgb(validHexColor(CONFIG.hitKeyColor, "#0066ff")),
+      wrong: webglHexToRgb(validHexColor(CONFIG.wrongKeyColor, "#4d4d4d"))
     };
     const text = {
       inactive: webglHexToRgb(validHexColor(CONFIG.inactiveKeyTextColor, "#666666")),
       following: webglHexToRgb(validHexColor(CONFIG.futureKeyTextColor, "#ffffff")),
       target: webglHexToRgb(validHexColor(CONFIG.targetKeyTextColor, "#ffffff")),
       hover: webglHexToRgb(validHexColor(CONFIG.hoverKeyTextColor, "#000000")),
-      hit: webglHexToRgb(validHexColor(CONFIG.hitKeyTextColor, "#ffffff"))
+      hit: webglHexToRgb(validHexColor(CONFIG.hitKeyTextColor, "#ffffff")),
+      wrong: webglHexToRgb(validHexColor(CONFIG.wrongKeyTextColor, "#ffffff"))
     };
     const pick = (table, i) => {
-      if (keyFlashed[i]) return table.hit;
+      if (keyFlashed[i] === 2) return table.wrong;
+      if (keyFlashed[i] === 1) return table.hit;
       if (keyStates[i] === "hover") return table.hover;
       if (keyStates[i] === "target") return table.target;
       if (keyStates[i] === "following") return table.following;
@@ -1144,9 +1147,9 @@ function createWebglRenderer() {
 
   function drawFrame() {
     if (frozenDirty) rebuildFrozenBuffer();
-    if (movingDirty) assembleMovingBuffer(performance.now());
+    if (movingDirty) assembleMovingBuffer(gameNow());
     if (outlineDirty && outlineBuf) uploadOutlines();
-    if (scoreDirty) rebuildScore(performance.now());
+    if (scoreDirty) rebuildScore(gameNow());
 
     gl.viewport(0, 0, bw, bh);
     gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
@@ -1354,7 +1357,7 @@ function createWebglRenderer() {
         rebuildAtlases();
       }
       // Line geometry depends on the shell radius, the thickness and the segment size: recompute it.
-      const now = performance.now();
+      const now = gameNow();
       allLineViews.forEach((view) => {
         view.frozenStale = true;
         if (view.state === LINE_FROZEN) frozenDirty = true;
@@ -1422,10 +1425,11 @@ function createWebglRenderer() {
       markDirty();
     },
 
-    setKeyFlash(letter, on) {
+    setKeyFlash(letter, on, wrong) {
       const index = indexOf(letter);
-      if (index < 0 || keyFlashed[index] === Boolean(on)) return;
-      keyFlashed[index] = Boolean(on);
+      const next = on ? (wrong ? 2 : 1) : 0;
+      if (index < 0 || keyFlashed[index] === next) return;
+      keyFlashed[index] = next;
       updateKeyColors();
       markDirty();
     },
@@ -1512,7 +1516,7 @@ function createWebglRenderer() {
         return;
       }
       scoreBeat = {
-        start: performance.now(),
+        start: gameNow(),
         inMs,
         outMs,
         fadeMs,
@@ -1583,7 +1587,7 @@ function createWebglRenderer() {
       }
       if (inMs + Math.max(outMs, fadeMs) <= 0 && styleMs <= 0) return;
       handle.pulses[part] = {
-        start: performance.now(),
+        start: gameNow(),
         inMs,
         outMs,
         fadeMs,
@@ -1659,7 +1663,7 @@ function createWebglRenderer() {
       const view = lineViewOf.get(group);
       if (!view || view.state !== LINE_MOVING || view.activeCount === 0) return;
       if (view.fadeStart === view.fadeStart) return;
-      const now = performance.now();
+      const now = gameNow();
       const ms = lineFadeMs();
       const base = lineBaseAlpha;
       view.fadeCount = view.activeCount;
@@ -1678,7 +1682,7 @@ function createWebglRenderer() {
     drawLineRange(group, fromT, toT, broken, showHead) {
       const view = lineViewOf.get(group);
       if (!view) return;
-      const now = performance.now();
+      const now = gameNow();
       if (view.state === LINE_FROZEN) {
         view.state = LINE_NONE;
         frozenDirty = true;

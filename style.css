@@ -59,6 +59,24 @@ body {
   transition: width 150ms linear;
 }
 
+/* The pause screen (plan 055): dims the game and shows one word in the middle. Hidden unless the game is paused. */
+.pause-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 32px;
+  pointer-events: none;
+}
+
+.pause-screen.is-visible {
+  display: flex;
+}
+
 .flick-debug-readout {
   position: fixed;
   top: 12px;

@@ -33,7 +33,7 @@ function hitKeyAtOrientation(yawDegrees, pitchDegrees, now) {
   return bestLetter;
 }
 
-function aimedLetter(now = performance.now()) {
+function aimedLetter(now = gameNow()) {
   return hitKeyAtOrientation(cameraYaw, cameraPitch, now);
 }
 
@@ -71,6 +71,7 @@ function fireAtCrosshair() {
   flashKey(aimed);
 
   if (!isCorrectTarget) return;
+  playCorrectClickSound();
 
   const clickedLetter = aimed;
   const stackingActive = perfectWordStackingActive();
