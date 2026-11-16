@@ -1,4 +1,4 @@
-// The pause screen's one setting (plan 059): mouse sensitivity, typed in this game's units or in CS2 / Valorant units.
+// The pause screen's sensitivity setting (plan 059): mouse sensitivity, typed in this game's units or in CS2 / Valorant units.
 // Whatever is typed is converted to this game's CONFIG.mouseSensitivity (degrees per mouse movement unit) and applied at once.
 const SENSITIVITY_STORAGE_KEY = "aim_typer.mouseSensitivity";
 const SENSITIVITY_MIN = 0.0005;
@@ -62,3 +62,46 @@ if (sensGameSelect && sensValueInput) {
 }
 
 loadSavedSensitivity();
+
+// Lifetime score (plan 061): every point ever banked, across sessions, shown on the pause screen.
+const LIFETIME_STORAGE_KEY = "aim_typer.lifetimeScore";
+const lifetimeScoreText = document.getElementById("lifetimeScore");
+// What earlier sessions saved, read once at load. The lifetime total is this plus the number the score counter shows now.
+let lifetimeScoreBase = 0;
+
+// The same value the score counter draws, so the lifetime total can never read lower than the counter.
+function currentLifetimeScore() {
+  return lifetimeScoreBase + Math.max(0, Number(scoreDisplayOverride ?? bankedScore) || 0);
+}
+
+function loadLifetimeScore() {
+  let saved = NaN;
+  try {
+    saved = Number(window.localStorage.getItem(LIFETIME_STORAGE_KEY));
+  } catch (error) {
+    return;
+  }
+  // A missing key reads as 0. Anything invalid or negative is ignored.
+  if (Number.isFinite(saved) && saved >= 0) lifetimeScoreBase = saved;
+}
+
+function saveLifetimeScore() {
+  try {
+    window.localStorage.setItem(LIFETIME_STORAGE_KEY, String(currentLifetimeScore()));
+  } catch (error) {
+    // Storage can be blocked: the lifetime total then only lasts until the page is closed.
+  }
+}
+
+// Shows the lifetime score and saves it. Called when the game pauses.
+function refreshLifetimeScore() {
+  if (lifetimeScoreText) lifetimeScoreText.textContent = formatScore(currentLifetimeScore());
+  saveLifetimeScore();
+}
+
+window.addEventListener("pagehide", saveLifetimeScore);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) saveLifetimeScore();
+});
+
+loadLifetimeScore();

@@ -45,7 +45,7 @@ FILE LAYOUT
   - 24 frame loop: frame loop
   - 25 input: counter-flick, mouse, click, pause, blur, resize listeners
   - 26 startup: the final start-up calls
-  - 27 pause settings: the sensitivity setting on the pause screen
+  - 27 pause settings: the sensitivity setting and the lifetime score on the pause screen
 - Topic of each renderer file (render/):
   - 01 constants: file header comment, the WEBGL_* constants
   - 02 camera: webglViewProjection, webglScreenPoint, webglHexToRgb
@@ -315,7 +315,7 @@ SCORE COUNTER
 - The score is a plain banked-points number below the keyboard.
 - It is inside the gameplay 3D world so it moves with the keyboard/camera rather than behaving like a fixed HUD.
 - `scoreEnabled`, `scoreColor`, `scoreFontSize`, `scoreFontFamily`, `scoreOffsetX/Y/Z`, and `scoreRounding` are configurable.
-- Keep score presentation plain: no labels, badges, rankings, high-score pressure, or animated reward treatment unless explicitly requested. The bank equation rows under the keyboard are the explicitly requested exception.
+- Keep score presentation plain: no labels, badges, rankings, high-score pressure, or animated reward treatment unless explicitly requested. The bank equation rows under the keyboard are the explicitly requested exception. The lifetime score on the pause screen is another explicitly requested exception.
 
 FONT
 - The project default font is JetBrains Mono, with Consolas / Courier New / monospace fallback.
@@ -519,10 +519,11 @@ PAUSE
 - A right click (while the pointer is locked) pauses the game; a right click again resumes it. The right button never fires at a key and the browser's context menu does not open.
 - A pause is a full freeze: no mouse look, no clicks, and no game time passes. Eating, drains, pulses, key pops and flashes, aim smoothing, word timers and aim-line timers all stand still and continue exactly where they stopped. Sound is suspended and resumes with the game.
 - This works through the game clock: all game time reads `gameNow()` (the real clock minus the time spent paused) and all game timers are `gameSetTimeout` / `gameClearTimeout` (src/03). Without a pause `gameNow()` equals `performance.now()`. The sound scheduler and the loading screen keep the real clock. New game code must use `gameNow()` and `gameSetTimeout`, never `performance.now()` or `window.setTimeout`, for anything that must stop while paused.
-- While paused the screen is dimmed to 80% black and shows the word `paused.` and one setting, mouse sensitivity (below).
+- While paused the screen is dimmed to 80% black and shows the word `paused.`, one setting (mouse sensitivity, below) and the lifetime score (below).
 - Pausing releases the pointer lock so the mouse cursor is visible and the setting can be used. A right click anywhere on the pause screen resumes and takes the pointer lock again. Other clicks outside the settings panel do nothing. Losing the pointer lock while paused does not break the aim line.
 - Sensitivity setting (src/27): a dropdown (this game, CS2, Valorant) and a number box, like aiming.pro. Whatever is typed is converted to this game's CONFIG.mouseSensitivity (degrees per mouse movement unit) and applied at once; changing the dropdown only re-shows the current sensitivity in that game's units. CS2 is 0.022 and Valorant is 0.07 degrees per count at sensitivity 1, divided by CONFIG.mouseInputScale (the browser's movement scale, default 0.125 for the user's Windows pointer speed; 1 for default pointer speed). Invalid or non-positive input is ignored; the stored value is clamped to 0.0005-2 (this game's units).
 - The chosen sensitivity is saved in localStorage (key aim_typer.mouseSensitivity) and applied at page load, overriding the CONFIG default. If storage is blocked the setting lasts until reload. Deleting that key returns to the CONFIG value.
+- Lifetime score (src/27): plain text under the settings panel, `lifetime score` and a number formatted like the score counter. It is every point ever banked across sessions: the total saved by earlier sessions plus the value the score counter shows right now (scoreDisplayOverride ?? bankedScore), so it never reads lower than the counter. It is shown when the game pauses and saved to localStorage (key aim_typer.lifetimeScore) when the game pauses and when the page is hidden or closed. There is no reset in the game; deleting the key resets it. If storage is blocked it lasts until the page is closed.
 
 LOADING SCREEN
 --------------

@@ -106,6 +106,17 @@ body {
   width: 110px;
 }
 
+.pause-lifetime {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 14px;
+}
+
+.pause-lifetime-label {
+  color: rgba(255, 255, 255, 0.6);
+}
+
 .flick-debug-readout {
   position: fixed;
   top: 12px;

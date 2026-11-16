@@ -38,6 +38,7 @@ function pauseGame() {
     pauseScreen.setAttribute("aria-hidden", "false");
   }
   refreshSensitivityInput();
+  refreshLifetimeScore();
   // Free the mouse so the settings can be used. The pointerlockchange handler ignores this while paused.
   if (document.pointerLockElement) document.exitPointerLock();
 }
