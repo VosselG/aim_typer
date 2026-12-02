@@ -2,7 +2,7 @@
 
 **Type with your mouse.** A first-person aim trainer disguised as a typing game. A curved keyboard floats in front of you in a dark 3D room. A word appears, and you aim at each letter and click it. Only clean, straight flicks between letters score, so it calibrates your hand to your mouse and trains you to move it with more precision. Chain clean words together and the multiplier builds.
 
-**Play it:** [aim-typer.netlify.app](https://aim-typer.netlify.app) or [vossel.ca/aim-typer](https://vossel.ca/aim-typer/)
+**Play it:** [aim-typer.netlify.app](https://aim-typer.netlify.app)
 
 *Working name. It may change.*
 
