@@ -1,6 +1,6 @@
 # Aim Typer
 
-**Type with your mouse.** A curved keyboard floats in front of you in a dark 3D room. A word appears, and you aim at each letter and click it. Flick in a straight line from key to key to score. Chain clean words together and the multiplier builds.
+**Type with your mouse.** A first-person aim trainer disguised as a typing game. A curved keyboard floats in front of you in a dark 3D room. A word appears, and you aim at each letter and click it. Only clean, straight flicks between letters score, so it calibrates your hand to your mouse and trains you to move it with more precision. Chain clean words together and the multiplier builds.
 
 **Play it:** [aim-typer.netlify.app](https://aim-typer.netlify.app) or [vossel.ca/aim-typer](https://vossel.ca/aim-typer/)
 
@@ -16,6 +16,8 @@
 - Click the letters of the word in order.
 
 The game scores *how you move*. Flick quickly and in a straight line from one key to the next, then land on it, and the path is drawn as a line and banked. Longer clean flicks are worth more. A messy flick scores nothing for that link, and the line fades to grey. Nothing is ever subtracted: there are no timers, accuracy grades or rankings.
+
+Because only controlled, accurate movement pays, you learn how far your mouse travels for a given turn and stop overshooting and correcting. Players tend to find their aim gets gentler and more precise.
 
 Finish a word with every link clean, including the jump into the next word, and it is held in a **stack** that raises your multiplier (x1, x1.2, x1.4, and so on). When a link breaks, the whole stack is eaten and paid out as one long chain, with a rising orchestra hit on each payout.
 
